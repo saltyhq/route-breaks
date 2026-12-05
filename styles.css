@@ -469,3 +469,25 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   body { background: #000; }
   .app { box-shadow: 0 0 0 1px #222; }
 }
+
+/* Bottom dock: clear button, then the mileage form pinned to the very bottom. */
+.dock {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0 calc(4px + var(--safe-bottom));
+  margin-bottom: calc(-10px - var(--safe-bottom));
+  background: linear-gradient(to bottom, rgba(0,0,0,0), var(--bg) 18px);
+  z-index: 5;
+}
+.clear-day {
+  min-height: 44px;
+  font-size: 16px;
+  background: transparent;
+  color: var(--orange);
+  border: 2px solid var(--orange);
+}
+.clear-day:active { background: rgba(255,122,24,0.15); }

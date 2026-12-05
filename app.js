@@ -40,6 +40,7 @@
     shift: document.getElementById('shift-hours'),
     formUrl: document.getElementById('form-url'),
     resetForm: document.getElementById('reset-form'),
+    clearDay: document.getElementById('clear-day'),
     wake: document.getElementById('wake'),
     wakeStatus: document.getElementById('wake-status')
   };
@@ -538,6 +539,19 @@
       state.formUrl = els.formUrl.value.trim();
       persist();
       renderMileage();
+    });
+    els.clearDay.addEventListener('click', function () {
+      if (!window.confirm('Clear today\'s stops and breaks?')) return;
+      state.stops = null;
+      state.startMinutes = null;
+      state.currentStop = null;
+      ['stops', 'start', 'combo'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      persist();
+      renderAll();
+      window.scrollTo(0, 0);
     });
     els.resetForm.addEventListener('click', function () {
       state.formUrl = DEFAULT_FORM_URL;
