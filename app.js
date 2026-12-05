@@ -32,7 +32,7 @@
     form: document.getElementById('route-form'),
     stops: document.getElementById('stops'),
     start: document.getElementById('start'),
-    combo: document.getElementById('combo'),
+    combo: document.createElement('input'), /* "Or both" field removed; detached stub keeps the parser path harmless */
     error: document.getElementById('form-error'),
     mileage: document.getElementById('mileage'),
     alerts: document.getElementById('alerts'),
