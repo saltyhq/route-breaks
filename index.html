@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070708">
+  <meta name="format-detection" content="telephone=no, date=no, email=no, address=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Breaks">
+  <title>Route Breaks</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180">
+  <link rel="icon" href="./icon-192.png" type="image/png" sizes="192x192">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="app">
+    <header class="top">
+      <div class="brand"><span class="mark" aria-hidden="true"></span>Breaks</div>
+      <p id="net" class="net" hidden>Offline</p>
+      <time id="clock" class="clock">--:--</time>
+    </header>
+
+    <section id="now" class="now tone-green" aria-labelledby="now-kicker">
+      <p id="now-kicker" class="kicker">Next break</p>
+      <p id="now-count" class="count">—</p>
+      <p id="now-unit" class="unit"></p>
+      <p id="now-when" class="when">Add stops and a start time</p>
+      <p id="now-meta" class="meta"></p>
+      <div id="stepper" class="stepper" hidden>
+        <button type="button" id="stop-dec" class="step" aria-label="One stop back">−</button>
+        <label class="stop-readout">
+          <span class="stop-caption">Stop</span>
+          <input id="current-stop" inputmode="numeric" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Current stop" placeholder="—">
+        </label>
+        <button type="button" id="stop-inc" class="step" aria-label="One stop done">+</button>
+      </div>
+      <p id="pace" class="pace" hidden>Tap + as you finish each stop</p>
+    </section>
+
+    <section id="plan" class="plan" hidden>
+      <p id="cadence" class="cadence"></p>
+      <ol id="breaks" class="breaks"></ol>
+      <p id="end-row" class="end-row"></p>
+    </section>
+
+    <form id="route-form" class="route-form" autocomplete="off">
+      <div class="split">
+        <label class="field">Stops
+          <input id="stops" inputmode="numeric" enterkeyhint="next" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="200" maxlength="4">
+        </label>
+        <label class="field">Start
+          <input id="start" inputmode="numeric" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="730" maxlength="8">
+        </label>
+        <button type="submit" class="set-btn" formnovalidate>Set</button>
+      </div>
+      <label class="field combo">Or both
+        <input id="combo" inputmode="text" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="200 7:30" maxlength="32">
+      </label>
+      <p id="form-error" class="error" role="alert" hidden></p>
+    </form>
+
+    <a id="mileage" class="btn mileage" target="_blank" rel="noopener noreferrer">Van Mileage Form</a>
+    <button type="button" id="alerts" class="btn alerts">Add break alerts</button>
+    <p id="alert-hint" class="hint">Calendar banners 10 min before and at each break, plus shift end.</p>
+
+    <details class="settings" id="settings">
+      <summary>Settings</summary>
+      <label class="field">Shift length, hours
+        <input id="shift-hours" type="number" inputmode="decimal" min="1" max="18" step="0.5" value="10">
+      </label>
+      <label class="field">Van mileage form link
+        <input id="form-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </label>
+      <button type="button" id="reset-form" class="text-btn">Use DSP mileage form</button>
+      <label class="check">
+        <input id="wake" type="checkbox">
+        <span>Keep screen on</span>
+      </label>
+      <p id="wake-status" class="wake-status"></p>
+    </details>
+  </main>
+  <noscript><p class="noscript">Turn on JavaScript. Breaks runs on this page with no account.</p></noscript>
+  <script src="./break-plan.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

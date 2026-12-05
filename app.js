@@ -1,0 +1,601 @@
+/* global BreakPlan, navigator, localStorage */
+(function () {
+  'use strict';
+
+  var BP = globalThis.BreakPlan;
+  var DEFAULT_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSfuyvLVkfWOyldXTMMmZfLTITOBORbB9-82zgh_UzHJ4XAJ2Q/viewform';
+  var STORAGE_KEY = 'route-breaks.v1';
+
+  var state = load();
+  var lastSource = 'split';
+  var wakeSentinel = null;
+
+  var app = document.querySelector('.app');
+  var els = {
+    net: document.getElementById('net'),
+    clock: document.getElementById('clock'),
+    now: document.getElementById('now'),
+    kicker: document.getElementById('now-kicker'),
+    count: document.getElementById('now-count'),
+    unit: document.getElementById('now-unit'),
+    when: document.getElementById('now-when'),
+    meta: document.getElementById('now-meta'),
+    stepper: document.getElementById('stepper'),
+    pace: document.getElementById('pace'),
+    dec: document.getElementById('stop-dec'),
+    inc: document.getElementById('stop-inc'),
+    currentStop: document.getElementById('current-stop'),
+    plan: document.getElementById('plan'),
+    cadence: document.getElementById('cadence'),
+    breaks: document.getElementById('breaks'),
+    endRow: document.getElementById('end-row'),
+    form: document.getElementById('route-form'),
+    stops: document.getElementById('stops'),
+    start: document.getElementById('start'),
+    combo: document.getElementById('combo'),
+    error: document.getElementById('form-error'),
+    mileage: document.getElementById('mileage'),
+    alerts: document.getElementById('alerts'),
+    hint: document.getElementById('alert-hint'),
+    shift: document.getElementById('shift-hours'),
+    formUrl: document.getElementById('form-url'),
+    resetForm: document.getElementById('reset-form'),
+    wake: document.getElementById('wake'),
+    wakeStatus: document.getElementById('wake-status')
+  };
+
+  applyQuery();
+  fillFormFromState();
+  renderAll();
+  bind();
+  armClock();
+  registerSw();
+  if (state.wake) acquireWake();
+
+  function load() {
+    var base = {
+      stops: null,
+      startMinutes: null,
+      shiftHours: BP.DEFAULT_SHIFT_HOURS,
+      formUrl: DEFAULT_FORM_URL,
+      wake: false,
+      currentStop: null
+    };
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return base;
+      var data = JSON.parse(raw);
+      if (Number.isInteger(data.stops) && data.stops > 0 && data.stops <= 9999) base.stops = data.stops;
+      if (Number.isInteger(data.startMinutes) && data.startMinutes >= 0 && data.startMinutes < 1440) {
+        base.startMinutes = data.startMinutes;
+      }
+      if (typeof data.shiftHours === 'number' && data.shiftHours > 0 && data.shiftHours <= 18) {
+        base.shiftHours = data.shiftHours;
+      }
+      if (typeof data.formUrl === 'string') base.formUrl = data.formUrl;
+      base.wake = Boolean(data.wake);
+      if (Number.isInteger(data.currentStop) && data.currentStop >= 0) base.currentStop = data.currentStop;
+    } catch (err) {
+      return base;
+    }
+    return base;
+  }
+
+  function persist() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        stops: state.stops,
+        startMinutes: state.startMinutes,
+        shiftHours: state.shiftHours,
+        formUrl: state.formUrl,
+        wake: state.wake,
+        currentStop: state.currentStop
+      }));
+    } catch (err) {
+      /* Storage can be blocked in private mode. The plan still works for this visit. */
+    }
+  }
+
+  function applyQuery() {
+    var params = new URLSearchParams(location.search);
+    if (params.get('stops') && params.get('start')) {
+      var parsed = BP.parseRouteInput(params.get('stops') + ' ' + params.get('start'));
+      if (parsed) {
+        state.stops = parsed.stops;
+        state.startMinutes = parsed.startMinutes;
+        if (params.get('stop') && /^\d+$/.test(params.get('stop'))) {
+          state.currentStop = Number(params.get('stop'));
+        }
+        persist();
+      }
+    }
+    if (params.get('shift')) {
+      var hours = parseHours(params.get('shift'));
+      if (hours != null) {
+        state.shiftHours = hours;
+        persist();
+      }
+    }
+  }
+
+  function clockMinutes() {
+    var at = new URLSearchParams(location.search).get('at');
+    if (at) {
+      var parsed = BP.parseTimeToken(at);
+      if (parsed != null) return parsed;
+    }
+    var now = new Date();
+    return now.getHours() * 60 + now.getMinutes();
+  }
+
+  function getPlan() {
+    if (state.stops == null || state.startMinutes == null) return null;
+    return BP.buildPlan({
+      stops: state.stops,
+      startMinutes: state.startMinutes,
+      shiftHours: state.shiftHours
+    });
+  }
+
+  function parseHours(raw) {
+    var n = Number(String(raw).trim().replace(',', '.'));
+    if (!isFinite(n) || n <= 0 || n > 18) return null;
+    return Math.round(n * 100) / 100;
+  }
+
+  function fillFormFromState() {
+    els.shift.value = String(state.shiftHours);
+    els.formUrl.value = state.formUrl;
+    els.wake.checked = Boolean(state.wake);
+    if (state.stops != null && state.startMinutes != null) {
+      els.stops.value = String(state.stops);
+      els.start.value = BP.formatTimeInput(state.startMinutes);
+      els.combo.value = state.stops + ' ' + BP.formatClock(state.startMinutes).text;
+    }
+    if (document.activeElement !== els.currentStop) {
+      els.currentStop.value = state.currentStop == null ? '' : String(state.currentStop);
+    }
+  }
+
+  function renderAll() {
+    renderNow();
+    renderPlan();
+    renderMileage();
+    renderAlerts();
+    renderWakeStatus();
+    renderNet();
+  }
+
+  function renderNow() {
+    var minutes = clockMinutes();
+    var clock = BP.formatClock(minutes);
+    els.clock.textContent = clock.text;
+    els.clock.dateTime = clock.compact;
+
+    var plan = getPlan();
+    app.classList.toggle('has-plan', Boolean(plan));
+    var target = plan ? BP.nextTarget(plan, minutes) : null;
+    var parts = BP.countdownParts(target);
+    els.now.className = 'now tone-' + BP.toneFor(target);
+    els.count.textContent = parts.count;
+    els.count.classList.toggle('is-wide', Boolean(parts.wide));
+    els.unit.textContent = parts.unit;
+    els.unit.hidden = !parts.unit;
+
+    if (!plan || !target) {
+      els.kicker.textContent = 'Route';
+      els.when.textContent = 'Add stops and a start time';
+      els.meta.textContent = '200 7:30 or 187 730';
+      els.stepper.hidden = true;
+      els.pace.hidden = true;
+      document.title = 'Route Breaks';
+      return;
+    }
+
+    var event = target.event;
+    var whenClock = BP.formatClock(event.atMinutes);
+    if (target.phase === 'done') {
+      els.kicker.textContent = 'Shift';
+      els.when.textContent = 'Over at ' + BP.formatClock(plan.endMinutes).text;
+      els.meta.textContent = plan.stops + ' stops';
+    } else if (event.kind === 'end') {
+      els.kicker.textContent = 'Shift end';
+      els.when.textContent = whenClock.text + ' · finish stop ' + plan.stops;
+      els.meta.textContent = '';
+    } else {
+      els.kicker.textContent = 'Break ' + event.index;
+      els.when.textContent = whenClock.text + ' · after stop ' + event.afterStop;
+      var leg = event.index === 3 ? event.stopsToNext + ' to finish' : event.stopsToNext + ' to next';
+      var prefix = target.now < plan.startMinutes ? 'Starts ' + BP.formatClock(plan.startMinutes).text + ' · ' : '';
+      els.meta.textContent = prefix + event.stopsLeft + ' left · ' + leg;
+    }
+
+    els.stepper.hidden = false;
+    els.pace.hidden = false;
+    if (document.activeElement !== els.currentStop) {
+      els.currentStop.value = state.currentStop == null ? '' : String(state.currentStop);
+    }
+    renderPace(plan);
+    document.title = titleFor(parts, target);
+  }
+
+  function titleFor(parts, target) {
+    if (target.phase === 'now') {
+      return target.event.kind === 'end' ? 'NOW · end' : 'NOW · break ' + target.event.index;
+    }
+    if (target.phase === 'done') return 'Done · Breaks';
+    var name = target.event.kind === 'end' ? 'end' : 'break ' + target.event.index;
+    if (parts.unit === 'hr') return parts.count + ' · ' + name;
+    return parts.count + 'm · ' + name;
+  }
+
+  function renderPace(plan) {
+    var expected = BP.expectedStop(plan, clockMinutes());
+    els.pace.className = 'pace';
+    if (state.currentStop == null) {
+      els.pace.textContent = 'Tap + as you finish each stop';
+      return;
+    }
+    var delta = state.currentStop - expected;
+    if (delta > 0) {
+      els.pace.textContent = 'Ahead ' + delta + ' · expect ' + expected;
+      els.pace.classList.add('is-ahead');
+    } else if (delta < 0) {
+      els.pace.textContent = 'Behind ' + Math.abs(delta) + ' · expect ' + expected;
+      els.pace.classList.add('is-behind');
+    } else {
+      els.pace.textContent = 'On pace · stop ' + expected;
+    }
+  }
+
+  function renderPlan() {
+    var plan = getPlan();
+    if (!plan) {
+      els.plan.hidden = true;
+      els.breaks.replaceChildren();
+      return;
+    }
+    els.plan.hidden = false;
+    var target = BP.nextTarget(plan, clockMinutes());
+    els.cadence.textContent = plan.segmentStops + ' per leg · ' + BP.formatDuration(plan.segmentMinutes);
+    els.breaks.replaceChildren();
+    plan.breaks.forEach(function (item) {
+      var li = document.createElement('li');
+      li.className = 'break';
+      if (target.event.kind === 'break' && target.event.index === item.index && target.phase !== 'done') {
+        li.classList.add(target.phase === 'now' ? 'is-due' : 'is-next');
+      }
+      var clock = BP.formatClock(item.atMinutes);
+      var leg = item.index === 3 ? item.stopsToNext + ' to finish' : item.stopsToNext + ' to next';
+
+      var time = document.createElement('div');
+      time.className = 'break-time';
+      var hh = document.createElement('span');
+      hh.className = 'hh';
+      hh.textContent = clock.compact;
+      var suf = document.createElement('span');
+      suf.className = 'suf';
+      suf.textContent = clock.suffix;
+      time.appendChild(hh);
+      time.appendChild(suf);
+
+      var main = document.createElement('div');
+      main.className = 'break-main';
+      var stop = document.createElement('div');
+      stop.className = 'break-stop';
+      stop.textContent = 'Stop ' + item.afterStop;
+      var left = document.createElement('div');
+      left.className = 'break-left';
+      left.textContent = item.stopsLeft + ' left';
+      main.appendChild(stop);
+      main.appendChild(left);
+
+      var next = document.createElement('div');
+      next.className = 'break-next';
+      next.textContent = leg;
+
+      li.appendChild(time);
+      li.appendChild(main);
+      li.appendChild(next);
+      els.breaks.appendChild(li);
+    });
+
+    var end = BP.formatClock(plan.endMinutes);
+    els.endRow.textContent = 'End ' + end.text + ' · ' + plan.stops + ' stops';
+    els.endRow.className = 'end-row';
+    if (target.event.kind === 'end' && target.phase !== 'done') {
+      els.endRow.classList.add(target.phase === 'now' ? 'is-due' : 'is-next');
+    }
+  }
+
+  function safeHttpUrl(value) {
+    var raw = String(value || '').trim();
+    if (!/^https?:\/\//i.test(raw)) return null;
+    try {
+      var url = new URL(raw);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+      return url.href;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function renderMileage() {
+    var href = safeHttpUrl(state.formUrl);
+    if (!href) {
+      els.mileage.removeAttribute('href');
+      els.mileage.setAttribute('aria-disabled', 'true');
+      els.mileage.classList.add('is-disabled');
+      return;
+    }
+    els.mileage.href = href;
+    els.mileage.removeAttribute('aria-disabled');
+    els.mileage.classList.remove('is-disabled');
+  }
+
+  function renderAlerts() {
+    els.alerts.disabled = !getPlan();
+  }
+
+  function renderWakeStatus() {
+    if (!('wakeLock' in navigator)) {
+      els.wakeStatus.textContent = 'This phone has no screen wake lock.';
+      return;
+    }
+    if (!state.wake) {
+      els.wakeStatus.textContent = 'Screen can sleep.';
+      return;
+    }
+    els.wakeStatus.textContent = wakeSentinel
+      ? 'Screen stays on while Breaks is open.'
+      : 'Wake lock is on. Toggle again if the screen still sleeps.';
+  }
+
+  function renderNet() {
+    els.net.hidden = navigator.onLine;
+  }
+
+  function showError(message) {
+    els.error.hidden = !message;
+    els.error.textContent = message || '';
+  }
+
+  function fromCombo() {
+    if (!els.combo.value.trim()) return null;
+    return BP.parseRouteInput(els.combo.value);
+  }
+
+  function fromSplit() {
+    var stopsRaw = els.stops.value.trim();
+    var timeRaw = els.start.value.trim();
+    if (!stopsRaw && !timeRaw) return null;
+    var stops = Number(stopsRaw);
+    var startMinutes = BP.parseTimeToken(timeRaw);
+    if (!Number.isInteger(stops) || stops < 1 || stops > 9999 || startMinutes == null) return null;
+    return { stops: stops, startMinutes: startMinutes };
+  }
+
+  function valueFromForm() {
+    var attempts = lastSource === 'combo' ? [fromCombo, fromSplit] : [fromSplit, fromCombo];
+    var i;
+    for (i = 0; i < attempts.length; i += 1) {
+      var parsed = attempts[i]();
+      if (parsed) return parsed;
+    }
+    return null;
+  }
+
+  function onSubmit(event) {
+    event.preventDefault();
+    var parsed = valueFromForm();
+    if (!parsed) {
+      showError('Use 200 and 730, or 200 7:30.');
+      return;
+    }
+    state.stops = parsed.stops;
+    state.startMinutes = parsed.startMinutes;
+    if (state.currentStop != null && state.currentStop > state.stops) state.currentStop = state.stops;
+    persist();
+    lastSource = 'split';
+    fillFormFromState();
+    showError('');
+    renderAll();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  }
+
+  function nudge(delta) {
+    var plan = getPlan();
+    if (!plan) return;
+    var next = state.currentStop == null ? (delta > 0 ? 1 : 0) : state.currentStop + delta;
+    if (next < 0) next = 0;
+    if (next > plan.stops) next = plan.stops;
+    state.currentStop = next;
+    persist();
+    renderNow();
+  }
+
+  function bindStepper(button, delta) {
+    var repeat = 0;
+    var startTimer = 0;
+    function clearHold() {
+      window.clearTimeout(startTimer);
+      window.clearInterval(repeat);
+      startTimer = 0;
+      repeat = 0;
+    }
+    button.addEventListener('pointerdown', function (event) {
+      if (event.button != null && event.button !== 0) return;
+      event.preventDefault();
+      try { button.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+      nudge(delta);
+      startTimer = window.setTimeout(function () {
+        repeat = window.setInterval(function () { nudge(delta); }, 70);
+      }, 320);
+    });
+    button.addEventListener('pointerup', clearHold);
+    button.addEventListener('pointercancel', clearHold);
+    button.addEventListener('lostpointercapture', clearHold);
+  }
+
+  function commitStop() {
+    var plan = getPlan();
+    var raw = els.currentStop.value.trim();
+    if (!raw) {
+      state.currentStop = null;
+    } else if (/^\d+$/.test(raw)) {
+      var n = Number(raw);
+      if (plan && n > plan.stops) n = plan.stops;
+      state.currentStop = n;
+    } else {
+      return;
+    }
+    persist();
+    renderNow();
+  }
+
+  function acquireWake() {
+    if (!('wakeLock' in navigator)) {
+      renderWakeStatus();
+      return;
+    }
+    navigator.wakeLock.request('screen').then(function (sentinel) {
+      wakeSentinel = sentinel;
+      sentinel.addEventListener('release', function () {
+        if (wakeSentinel === sentinel) wakeSentinel = null;
+        renderWakeStatus();
+      });
+      renderWakeStatus();
+    }).catch(function () {
+      wakeSentinel = null;
+      renderWakeStatus();
+    });
+  }
+
+  function releaseWake() {
+    var current = wakeSentinel;
+    wakeSentinel = null;
+    if (current) {
+      current.release().catch(function () {});
+    }
+    renderWakeStatus();
+  }
+
+  function onAlerts() {
+    var plan = getPlan();
+    if (!plan) return;
+    var timeZone = '';
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (err) {
+      timeZone = '';
+    }
+    var ics = BP.buildIcs(plan, { when: new Date(), timeZone: timeZone });
+    var target = BP.nextTarget(plan, clockMinutes());
+    els.hint.textContent = target.phase === 'done'
+      ? 'This shift is already over today, so the alerts are in the past.'
+      : 'Calendar banners 10 min before and at each break, plus shift end.';
+    var file;
+    try {
+      file = new File([ics], 'route-breaks.ics', { type: 'text/calendar' });
+    } catch (err) {
+      file = null;
+    }
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: 'Route break alerts' }).catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        downloadIcs(ics);
+      });
+      return;
+    }
+    downloadIcs(ics);
+  }
+
+  function downloadIcs(ics) {
+    var blob = new Blob([ics], { type: 'text/calendar' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'route-breaks.ics';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+  }
+
+  function bind() {
+    els.form.addEventListener('submit', onSubmit);
+    els.combo.addEventListener('input', function () { lastSource = 'combo'; showError(''); });
+    els.stops.addEventListener('input', function () { lastSource = 'split'; showError(''); });
+    els.start.addEventListener('input', function () { lastSource = 'split'; showError(''); });
+    els.shift.addEventListener('input', function () {
+      var hours = parseHours(els.shift.value);
+      if (hours == null) return;
+      state.shiftHours = hours;
+      persist();
+      renderAll();
+    });
+    els.formUrl.addEventListener('input', function () {
+      state.formUrl = els.formUrl.value.trim();
+      persist();
+      renderMileage();
+    });
+    els.resetForm.addEventListener('click', function () {
+      state.formUrl = DEFAULT_FORM_URL;
+      els.formUrl.value = DEFAULT_FORM_URL;
+      persist();
+      renderMileage();
+    });
+    els.wake.addEventListener('change', function () {
+      state.wake = els.wake.checked;
+      persist();
+      if (state.wake) acquireWake();
+      else releaseWake();
+    });
+    els.alerts.addEventListener('click', onAlerts);
+    els.mileage.addEventListener('click', function (event) {
+      if (!els.mileage.getAttribute('href')) event.preventDefault();
+    });
+    els.currentStop.addEventListener('change', commitStop);
+    els.currentStop.addEventListener('blur', commitStop);
+    els.currentStop.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        els.currentStop.blur();
+      }
+    });
+    bindStepper(els.dec, -1);
+    bindStepper(els.inc, 1);
+    window.addEventListener('online', renderNet);
+    window.addEventListener('offline', renderNet);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible') return;
+      renderNow();
+      renderPlan();
+      if (state.wake) acquireWake();
+    });
+    window.addEventListener('pageshow', function () {
+      renderNow();
+      renderPlan();
+    });
+    document.addEventListener('pointerdown', function () {
+      if (state.wake && !wakeSentinel) acquireWake();
+    });
+  }
+
+  function armClock() {
+    var delay = 60000 - (Date.now() % 60000) + 40;
+    window.setTimeout(function () {
+      renderNow();
+      renderPlan();
+      armClock();
+    }, delay);
+  }
+
+  function registerSw() {
+    if (!('serviceWorker' in navigator)) return;
+    var options = { scope: './', updateViaCache: 'none' };
+    navigator.serviceWorker.register('./sw.js', options).catch(function () {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(function () {});
+    });
+  }
+})();
