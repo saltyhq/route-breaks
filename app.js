@@ -6,7 +6,7 @@
   var G = globalThis.RouteGeo;
   var DEFAULT_POS = { lat: 41.5582, lon: -73.0515 }; /* Waterbury, CT until the phone shares a location */
   var SUN_KEY = 'route-breaks.sun';
-  var THEME_COLOR = { day: '#ffffff', night: '#070708' };
+  var THEME_COLOR = { day: '#232F3E', night: '#131921' };
   var DEFAULT_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSfuyvLVkfWOyldXTMMmZfLTITOBORbB9-82zgh_UzHJ4XAJ2Q/viewform';
   var STORAGE_KEY = 'route-breaks.v1';
 
