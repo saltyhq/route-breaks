@@ -12,7 +12,9 @@
   var POS_KEY = 'route-breaks.pos';
   var SUN_KEY = 'route-breaks.sun';
   var NEAR_KEY = 'route-breaks.near';
-  var ZOOM = 8;
+  var DEFAULT_ZOOM = 8;
+  var MIN_ZOOM = 5;
+  var MAX_ZOOM = 11;
   var OVERPASS = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.private.coffee/api/interpreter',
@@ -293,6 +295,8 @@
     timer: 0,
     builtFor: null,
     builtTheme: null,
+    zoom: DEFAULT_ZOOM,
+    builtZoom: null,
     builtAt: 0,
     building: false,
     lastAlertKey: null,
@@ -329,25 +333,28 @@
     var h = map.clientHeight;
     if (!w || !h || radar.building) return Promise.resolve();
     radar.building = true;
-    var tiles = G.tileGrid(p.lat, p.lon, ZOOM, w, h);
-    var base = frameLayer(tiles, function (t) { return G.baseUrl(theme, ZOOM, t.x, t.y); });
+    var z = radar.zoom;
+    var tiles = G.tileGrid(p.lat, p.lon, z, w, h);
+    var base = frameLayer(tiles, function (t) { return G.baseUrl(theme, z, t.x, t.y); });
     base.el.classList.add('is-base');
-    var labels = frameLayer(tiles, function (t) { return G.labelsUrl(theme, ZOOM, t.x, t.y); });
+    var labels = frameLayer(tiles, function (t) { return G.labelsUrl(theme, z, t.x, t.y); });
     labels.el.classList.add('is-labels');
     var frames = G.RADAR_LAYERS.map(function (layer) {
-      var f = frameLayer(tiles, function (t) { return G.radarUrl(layer, ZOOM, t.x, t.y); });
+      var f = frameLayer(tiles, function (t) { return G.radarUrl(layer, z, t.x, t.y); });
       f.el.classList.add('is-frame');
       return f;
     });
     var all = [base.ready, labels.ready].concat(frames.map(function (f) { return f.ready; }));
     var timeout = new Promise(function (resolve) { window.setTimeout(resolve, 6000); });
     return Promise.race([Promise.all(all), timeout]).then(function () {
+      radarEls.stage.style.transform = '';
       radarEls.stage.replaceChildren(base.el);
       frames.forEach(function (f) { radarEls.stage.appendChild(f.el); });
       radarEls.stage.appendChild(labels.el);
       radar.frames = frames.map(function (f) { return f.el; });
       radar.builtFor = { lat: p.lat, lon: p.lon };
       radar.builtTheme = theme;
+      radar.builtZoom = z;
       radar.builtAt = Date.now();
       radar.index = radar.frames.length - 1;
       showFrame(radar.index);
@@ -494,7 +501,7 @@
       var theme = hooks.theme();
       var stale = Date.now() - radar.builtAt > 5 * 60 * 1000;
       var jobs = [refreshWeather(p)];
-      if (force || stale || movedFar(p) || radar.builtTheme !== theme) jobs.push(buildRadar(p, theme));
+      if (force || stale || movedFar(p) || radar.builtTheme !== theme || radar.builtZoom !== radar.zoom) jobs.push(buildRadar(p, theme));
       return Promise.all(jobs);
     });
   }
@@ -517,6 +524,81 @@
     });
     window.addEventListener('online', function () { refreshRadar(true); });
     window.addEventListener('resize', function () { refreshRadar(true); });
+    function setZoom(next) {
+      var clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(next)));
+      if (clamped === radar.zoom) {
+        radarEls.stage.style.transform = '';
+        return;
+      }
+      radar.zoom = clamped;
+      refreshRadar(true);
+    }
+
+    var zBox = document.createElement('div');
+    zBox.className = 'map-zoom';
+    var zOut = document.createElement('button');
+    zOut.type = 'button';
+    zOut.setAttribute('aria-label', 'Zoom out');
+    zOut.textContent = '−';
+    var zIn = document.createElement('button');
+    zIn.type = 'button';
+    zIn.setAttribute('aria-label', 'Zoom in');
+    zIn.textContent = '+';
+    zOut.addEventListener('click', function (e) { e.stopPropagation(); setZoom(radar.zoom - 1); });
+    zIn.addEventListener('click', function (e) { e.stopPropagation(); setZoom(radar.zoom + 1); });
+    zBox.appendChild(zOut);
+    zBox.appendChild(zIn);
+    radarEls.map.appendChild(zBox);
+
+    var pinchDist0 = 0;
+    var pinchScale = 1;
+    var lastTap = 0;
+    function touchDist(t) {
+      var dx = t[0].clientX - t[1].clientX;
+      var dy = t[0].clientY - t[1].clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+    radarEls.map.addEventListener('touchstart', function (e) {
+      if (e.touches.length === 2) {
+        pinchDist0 = touchDist(e.touches);
+        pinchScale = 1;
+        e.preventDefault();
+      } else if (e.touches.length === 1 && !e.target.closest('.map-zoom, .map-note')) {
+        var now = Date.now();
+        if (now - lastTap < 300) {
+          setZoom(DEFAULT_ZOOM);
+          lastTap = 0;
+        } else {
+          lastTap = now;
+        }
+      }
+    }, { passive: false });
+    radarEls.map.addEventListener('touchmove', function (e) {
+      if (e.touches.length === 2 && pinchDist0 > 0) {
+        pinchScale = Math.max(0.35, Math.min(3, touchDist(e.touches) / pinchDist0));
+        radarEls.stage.style.transform = 'scale(' + pinchScale.toFixed(3) + ')';
+        e.preventDefault();
+      }
+    }, { passive: false });
+    function finishPinch() {
+      if (!pinchDist0) return;
+      var delta = Math.round(Math.log(pinchScale) / Math.LN2);
+      pinchDist0 = 0;
+      pinchScale = 1;
+      if (delta !== 0) setZoom(radar.zoom + delta);
+      else radarEls.stage.style.transform = '';
+    }
+    radarEls.map.addEventListener('touchend', function (e) {
+      if (e.touches.length < 2) finishPinch();
+    });
+    radarEls.map.addEventListener('touchcancel', finishPinch);
+    radarEls.map.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+    radarEls.map.addEventListener('gesturechange', function (e) { e.preventDefault(); });
+    radarEls.map.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      setZoom(radar.zoom + (e.deltaY < 0 ? 1 : -1));
+    }, { passive: false });
+
     renderRain(null);
     refreshRadar(true);
   }

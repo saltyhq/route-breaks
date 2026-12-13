@@ -461,9 +461,40 @@ button:disabled { cursor: default; }
   height: 150px;
   overflow: hidden;
   background: var(--map-bg);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .stage, .layer { position: absolute; inset: 0; }
+.stage { transform-origin: center center; will-change: transform; }
+
+.map-zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  gap: 1px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.68);
+}
+
+.map-zoom button {
+  width: 32px;
+  height: 28px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.map-zoom button:active { background: rgba(255, 255, 255, 0.2); }
 .tile { position: absolute; width: 256px; height: 256px; max-width: none; -webkit-user-drag: none; }
 .layer.is-frame { opacity: 0; }
 .layer.is-frame.is-on { opacity: 0.82; }
