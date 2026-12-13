@@ -6,7 +6,8 @@
  *
  * Stops: the route is 4 legs. Each of the first 3 legs is ceil(stops / 4)
  * stops long, and the last leg is whatever remains (it can be shorter).
- * Time: the shift is split into the same 4 equal legs.
+ * Time: delivery starts firstStopOffsetMinutes (default 45) after the start time and
+ * runs to the end of the shift (default 12h); that span is split into the same 4 equal legs.
  * Clock: 5:00–11:59 is AM, everything else is PM, unless am/pm is typed.
  * 13:00–23:59 and 4-digit times like 1730 stay on the 24-hour clock.
  */
@@ -20,7 +21,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  var DEFAULT_SHIFT_HOURS = 10;
+  /* Peak season: plan for the longest DSP shift. Flip back to 10 after peak. */
+  var DEFAULT_SHIFT_HOURS = 12;
+  /* Load-out and the drive to stop 1 eat the first 30–60 minutes of the shift. */
+  var DEFAULT_FIRST_STOP_OFFSET = 45;
   var MINUTES_PER_DAY = 1440;
 
   function parseTimeToken(raw) {
@@ -99,19 +103,23 @@
     var stops = input.stops;
     var startMinutes = input.startMinutes;
     var shiftHours = input.shiftHours == null ? DEFAULT_SHIFT_HOURS : input.shiftHours;
+    var offset = input.firstStopOffsetMinutes == null ? DEFAULT_FIRST_STOP_OFFSET : input.firstStopOffsetMinutes;
+    if (typeof offset !== 'number' || !(offset >= 0) || offset > 180) return null;
     if (!isPositiveStops(stops)) return null;
     if (!Number.isInteger(startMinutes) || startMinutes < 0 || startMinutes >= MINUTES_PER_DAY) return null;
     if (typeof shiftHours !== 'number' || !(shiftHours > 0) || shiftHours > 18) return null;
 
     var shiftMinutes = shiftHours * 60;
-    var segmentMinutes = shiftMinutes / 4;
+    if (offset >= shiftMinutes / 2) return null;
+    var firstStopMinutes = startMinutes + offset;
+    var segmentMinutes = (shiftMinutes - offset) / 4;
     var segmentStops = Math.ceil(stops / 4);
     var breaks = [1, 2, 3].map(function (i) {
       var afterStop = Math.min(stops, segmentStops * i);
       var nextStop = i < 3 ? Math.min(stops, segmentStops * (i + 1)) : stops;
       return {
         index: i,
-        atMinutes: startMinutes + segmentMinutes * i,
+        atMinutes: Math.round(firstStopMinutes + segmentMinutes * i),
         afterStop: afterStop,
         stopsLeft: stops - afterStop,
         stopsToNext: nextStop - afterStop
@@ -123,6 +131,8 @@
       startMinutes: startMinutes,
       shiftHours: shiftHours,
       shiftMinutes: shiftMinutes,
+      firstStopOffsetMinutes: offset,
+      firstStopMinutes: firstStopMinutes,
       segmentMinutes: segmentMinutes,
       segmentStops: segmentStops,
       breaks: breaks,
@@ -244,12 +254,27 @@
     return { phase: 'done', remaining: end.atMinutes - now, now: now, event: end };
   }
 
+  /* Nearby window: a break is 1 to 30 minutes away. Returns { index, minutes, atMinutes } or null. */
+  var PRE_BREAK_MINUTES = 30;
+  function preBreakWindow(plan, nowMinutes) {
+    if (!plan) return null;
+    var now = alignNow(nowMinutes, plan);
+    var i;
+    for (i = 0; i < plan.breaks.length; i += 1) {
+      var left = plan.breaks[i].atMinutes - now;
+      if (left > 0 && left <= PRE_BREAK_MINUTES) {
+        return { index: plan.breaks[i].index, minutes: left, atMinutes: plan.breaks[i].atMinutes };
+      }
+    }
+    return null;
+  }
+
   function expectedStop(plan, nowMinutes) {
     var now = alignNow(nowMinutes, plan);
-    if (now <= plan.startMinutes) return 0;
+    if (now <= plan.firstStopMinutes) return 0;
     if (now >= plan.endMinutes) return plan.stops;
-    var elapsed = now - plan.startMinutes;
-    return Math.round((elapsed / plan.shiftMinutes) * plan.stops);
+    var elapsed = now - plan.firstStopMinutes;
+    return Math.round((elapsed / (plan.shiftMinutes - plan.firstStopOffsetMinutes)) * plan.stops);
   }
 
   function countdownParts(target) {
@@ -393,6 +418,7 @@
 
   return {
     DEFAULT_SHIFT_HOURS: DEFAULT_SHIFT_HOURS,
+    DEFAULT_FIRST_STOP_OFFSET: DEFAULT_FIRST_STOP_OFFSET,
     parseTimeToken: parseTimeToken,
     parseRouteInput: parseRouteInput,
     buildPlan: buildPlan,
@@ -402,6 +428,8 @@
     urgency: urgency,
     alignNow: alignNow,
     nextTarget: nextTarget,
+    preBreakWindow: preBreakWindow,
+    PRE_BREAK_MINUTES: PRE_BREAK_MINUTES,
     expectedStop: expectedStop,
     countdownParts: countdownParts,
     toneFor: toneFor,

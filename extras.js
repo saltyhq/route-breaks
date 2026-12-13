@@ -1,0 +1,530 @@
+/* global RouteGeo, BreakPlan, navigator, localStorage */
+/*
+ * Nearby places (30 min before each break), live rain radar, heavy-rain alert.
+ * Needs network for tiles, Open-Meteo, and OpenStreetMap. Everything fails quietly offline.
+ * Sunrise/sunset for the day/night theme is shared with app.js through localStorage.
+ */
+(function () {
+  'use strict';
+
+  var G = globalThis.RouteGeo;
+  var BP = globalThis.BreakPlan;
+  var POS_KEY = 'route-breaks.pos';
+  var SUN_KEY = 'route-breaks.sun';
+  var NEAR_KEY = 'route-breaks.near';
+  var ZOOM = 8;
+  var OVERPASS = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
+  ];
+
+  var hooks = { onSun: function () {}, theme: function () { return 'night'; }, sound: function () { return false; } };
+  var pos = readJson(POS_KEY);
+  var posState = 'idle';
+  var posPromise = null;
+
+  function $(id) { return document.getElementById(id); }
+  function readJson(key) {
+    try { return JSON.parse(localStorage.getItem(key)); } catch (err) { return null; }
+  }
+  function writeJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (err) { /* private mode */ }
+  }
+
+  /* ---------- location ---------- */
+
+  function getPosition() {
+    if (posPromise) return posPromise;
+    posPromise = new Promise(function (resolve) {
+      if (!navigator.geolocation) {
+        posState = 'unavailable';
+        resolve(null);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(function (p) {
+        pos = { lat: p.coords.latitude, lon: p.coords.longitude, at: Date.now() };
+        posState = 'ok';
+        writeJson(POS_KEY, pos);
+        resolve(pos);
+      }, function (err) {
+        posState = err && err.code === 1 ? 'denied' : 'unavailable';
+        resolve(null);
+      }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 });
+    }).then(function (p) {
+      posPromise = null;
+      return p;
+    });
+    return posPromise;
+  }
+
+  function fetchJson(url, ms, options) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? window.setTimeout(function () { ctl.abort(); }, ms) : 0;
+    var init = options || {};
+    if (ctl) init.signal = ctl.signal;
+    return fetch(url, init).then(function (res) {
+      window.clearTimeout(timer);
+      if (!res.ok) throw new Error('http ' + res.status);
+      return res.json();
+    }, function (err) {
+      window.clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  /* ---------- nearby ---------- */
+
+  var near = {
+    open: false,
+    auto: false,
+    autoIndex: null,
+    tab: 'deli',
+    data: readJson(NEAR_KEY),
+    loading: false,
+    status: ''
+  };
+  var nearEls = {};
+  var CAT_NAME = { deli: 'Deli', pizza: 'Pizza', gas: 'Gas', grocery: 'Grocery' };
+  var CATS = ['deli', 'pizza', 'gas', 'grocery'];
+
+  /* All mirrors at once; the first valid answer wins. */
+  function overpassPlaces(lat, lon) {
+    var body = 'data=' + encodeURIComponent(G.buildOverpassQuery(lat, lon, 6000));
+    var tries = OVERPASS.map(function (url) {
+      return fetchJson(url, 7000, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body
+      }).then(function (json) {
+        if (!json || !Array.isArray(json.elements)) throw new Error('bad overpass');
+        return G.parseOverpass(json);
+      });
+    });
+    if (typeof Promise.any === 'function') return Promise.any(tries);
+    return tries.reduce(function (chain, t) {
+      return chain.catch(function () { return t; });
+    }, Promise.reject(new Error('start')));
+  }
+
+  /* Fallback when every Overpass mirror is down: Nominatim searches inside a box around Jim. */
+  function nominatimPlaces(lat, lon) {
+    var dLat = 0.09;
+    var dLon = 0.09 / Math.max(0.2, Math.cos(lat * Math.PI / 180));
+    var box = [lon - dLon, lat + dLat, lon + dLon, lat - dLat].map(function (n) { return n.toFixed(5); }).join(',');
+    var jobs = [['gas', 'gas station'], ['deli', 'deli'], ['pizza', 'pizzeria'], ['grocery', 'supermarket'], ['grocery', 'grocery']];
+    var all = [];
+    return jobs.reduce(function (chain, job) {
+      return chain.then(function () {
+        var url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=12&bounded=1&viewbox=' + box +
+          '&q=' + encodeURIComponent(job[1]);
+        return new Promise(function (resolve) { window.setTimeout(resolve, 650); }).then(function () {
+          return fetchJson(url, 9000);
+        }).then(function (list) {
+          all = all.concat(G.parseNominatim(list, job[0]));
+        }).catch(function () { /* keep what we have */ });
+      });
+    }, Promise.resolve()).then(function () {
+      if (!all.length) throw new Error('no places');
+      return all;
+    });
+  }
+
+  function loadNearby(force) {
+    if (near.loading) return;
+    var online = navigator.onLine !== false;
+    getPosition().then(function (p) {
+      if (!p) {
+        near.status = posState === 'denied' ? 'Location is off. Allow it in Settings > Safari.' : 'No location yet.';
+        renderNearby();
+        return null;
+      }
+      if (!force && G.cacheFresh(near.data, p.lat, p.lon, Date.now()) && near.data.groups && near.data.groups.grocery) {
+        renderNearby();
+        return null;
+      }
+      if (!online) {
+        near.status = near.data ? 'Offline. Saved list.' : 'Offline.';
+        renderNearby();
+        return null;
+      }
+      near.loading = true;
+      near.status = 'Looking…';
+      renderNearby();
+      return overpassPlaces(p.lat, p.lon).catch(function () {
+        return nominatimPlaces(p.lat, p.lon);
+      }).then(function (places) {
+        near.data = { at: Date.now(), lat: p.lat, lon: p.lon, groups: G.groupPlaces(places, p.lat, p.lon, 4) };
+        writeJson(NEAR_KEY, near.data);
+        near.status = '';
+      }, function () {
+        near.status = near.data ? 'Could not refresh. Showing saved list.' : 'Could not load places.';
+      }).then(function () {
+        near.loading = false;
+        renderNearby();
+      });
+    });
+  }
+
+  function setNearOpen(open, auto) {
+    near.open = open;
+    near.auto = Boolean(open && auto);
+    renderNearby();
+    if (open) loadNearby(false);
+  }
+
+  function renderNearby() {
+    var el = nearEls;
+    el.body.hidden = !near.open;
+    el.refresh.hidden = !near.open;
+    el.btn.setAttribute('aria-expanded', near.open ? 'true' : 'false');
+    el.panel.classList.toggle('is-open', near.open);
+    el.panel.classList.toggle('is-hot', near.autoIndex != null);
+    var head = 'Nearby';
+    if (near.autoIndex != null && near.winMinutes != null) {
+      head = 'Break ' + near.autoIndex + ' in ' + Math.max(1, Math.round(near.winMinutes)) + ' min';
+    }
+    el.head.textContent = head;
+    el.sub.textContent = "Food · gas · grocery";
+    if (!near.open) return;
+    var groups = near.data && near.data.groups;
+    var cats = CATS;
+    if (groups && groups[near.tab] && !groups[near.tab].length) {
+      var firstFull = cats.filter(function (c) { return groups[c] && groups[c].length; })[0];
+      if (firstFull) near.tab = firstFull;
+    }
+    el.tabs.forEach(function (tab) {
+      var cat = tab.getAttribute('data-cat');
+      var count = groups && groups[cat] ? groups[cat].length : 0;
+      tab.classList.toggle('is-active', cat === near.tab);
+      tab.setAttribute('aria-selected', cat === near.tab ? 'true' : 'false');
+      tab.textContent = CAT_NAME[cat] + (groups ? ' ' + count : '');
+    });
+    el.list.replaceChildren();
+    if (groups && groups[near.tab]) {
+      groups[near.tab].forEach(function (place) {
+        var a = document.createElement('a');
+        a.className = 'place';
+        a.href = G.mapsLink(place);
+        var name = document.createElement('span');
+        name.className = 'place-name';
+        name.textContent = place.name;
+        var dist = document.createElement('span');
+        dist.className = 'place-dist';
+        dist.textContent = G.formatMiles(place.miles);
+        a.appendChild(name);
+        a.appendChild(dist);
+        el.list.appendChild(a);
+      });
+      if (!groups[near.tab].length && !near.loading) {
+        var none = document.createElement('p');
+        none.className = 'near-empty';
+        none.textContent = 'None found nearby';
+        el.list.appendChild(none);
+      }
+    }
+    el.status.textContent = near.status;
+    el.status.hidden = !near.status;
+  }
+
+  function initNearby() {
+    nearEls.panel = $('nearby');
+    nearEls.btn = $('nearby-btn');
+    nearEls.head = $('near-head');
+    nearEls.sub = $('near-sub');
+    nearEls.body = $('near-body');
+    nearEls.refresh = $('near-refresh');
+    nearEls.list = $('near-list');
+    nearEls.status = $('near-status');
+    nearEls.tabs = Array.prototype.slice.call(document.querySelectorAll('#near-tabs [data-cat]'));
+    nearEls.tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        near.tab = tab.getAttribute('data-cat');
+        renderNearby();
+      });
+    });
+    nearEls.btn.addEventListener('click', function () {
+      if (near.open) {
+        setNearOpen(false, false);
+      } else {
+        setNearOpen(true, false);
+        loadNearby(true);
+      }
+    });
+    $('near-refresh').addEventListener('click', function () { loadNearby(true); });
+  }
+
+  /* Called every minute and whenever the plan changes. */
+  function updateNearby(plan, minutes) {
+    if (!nearEls.panel) return;
+    var win = BP.preBreakWindow(plan, minutes);
+    near.winMinutes = win ? win.minutes : null;
+    if (win && win.index !== near.autoIndex) {
+      near.autoIndex = win.index;
+      setNearOpen(true, true);
+      return;
+    }
+    if (!win && near.autoIndex != null) {
+      near.autoIndex = null;
+      if (near.auto) {
+        setNearOpen(false, false);
+        return;
+      }
+    }
+    if (near.open) {
+      renderNearby();
+      if (document.visibilityState === 'visible') loadNearby(false);
+    }
+  }
+
+  /* ---------- radar ---------- */
+
+  var radar = {
+    frames: [],
+    index: 0,
+    timer: 0,
+    builtFor: null,
+    builtTheme: null,
+    builtAt: 0,
+    building: false,
+    lastAlertKey: null,
+    dismissed: null
+  };
+  var radarEls = {};
+  var STAMPS = ['−30m', '−25m', '−20m', '−15m', '−10m', '−5m', 'Now'];
+
+  function frameLayer(tiles, urlFor) {
+    var layer = document.createElement('div');
+    layer.className = 'layer';
+    var waits = [];
+    tiles.forEach(function (t) {
+      var img = document.createElement('img');
+      img.className = 'tile';
+      img.alt = '';
+      img.decoding = 'async';
+      img.draggable = false;
+      img.style.left = Math.round(t.left) + 'px';
+      img.style.top = Math.round(t.top) + 'px';
+      waits.push(new Promise(function (resolve) {
+        img.onload = resolve;
+        img.onerror = resolve;
+      }));
+      img.src = urlFor(t);
+      layer.appendChild(img);
+    });
+    return { el: layer, ready: Promise.all(waits) };
+  }
+
+  function buildRadar(p, theme) {
+    var map = radarEls.map;
+    var w = map.clientWidth;
+    var h = map.clientHeight;
+    if (!w || !h || radar.building) return Promise.resolve();
+    radar.building = true;
+    var tiles = G.tileGrid(p.lat, p.lon, ZOOM, w, h);
+    var base = frameLayer(tiles, function (t) { return G.baseUrl(theme, ZOOM, t.x, t.y); });
+    base.el.classList.add('is-base');
+    var labels = frameLayer(tiles, function (t) { return G.labelsUrl(theme, ZOOM, t.x, t.y); });
+    labels.el.classList.add('is-labels');
+    var frames = G.RADAR_LAYERS.map(function (layer) {
+      var f = frameLayer(tiles, function (t) { return G.radarUrl(layer, ZOOM, t.x, t.y); });
+      f.el.classList.add('is-frame');
+      return f;
+    });
+    var all = [base.ready, labels.ready].concat(frames.map(function (f) { return f.ready; }));
+    var timeout = new Promise(function (resolve) { window.setTimeout(resolve, 6000); });
+    return Promise.race([Promise.all(all), timeout]).then(function () {
+      radarEls.stage.replaceChildren(base.el);
+      frames.forEach(function (f) { radarEls.stage.appendChild(f.el); });
+      radarEls.stage.appendChild(labels.el);
+      radar.frames = frames.map(function (f) { return f.el; });
+      radar.builtFor = { lat: p.lat, lon: p.lon };
+      radar.builtTheme = theme;
+      radar.builtAt = Date.now();
+      radar.index = radar.frames.length - 1;
+      showFrame(radar.index);
+      armLoop();
+    }).then(function () { radar.building = false; }, function () { radar.building = false; });
+  }
+
+  function showFrame(i) {
+    radar.frames.forEach(function (f, n) { f.classList.toggle('is-on', n === i); });
+    radarEls.stamp.textContent = STAMPS[i] || '';
+  }
+
+  function armLoop() {
+    window.clearTimeout(radar.timer);
+    if (!radar.frames.length) return;
+    var last = radar.frames.length - 1;
+    var delay = radar.index === last ? 1600 : 520;
+    radar.timer = window.setTimeout(function () {
+      if (document.visibilityState === 'visible') {
+        radar.index = radar.index >= last ? 0 : radar.index + 1;
+        showFrame(radar.index);
+      }
+      armLoop();
+    }, delay);
+  }
+
+  function weatherUrl(p) {
+    return 'https://api.open-meteo.com/v1/forecast?latitude=' + p.lat.toFixed(4) + '&longitude=' + p.lon.toFixed(4) +
+      '&current=precipitation,rain,weather_code' +
+      '&minutely_15=precipitation,rain,showers,weather_code&forecast_minutely_15=6' +
+      '&daily=sunrise,sunset&forecast_days=1&timezone=auto';
+  }
+
+  function clockOf(iso) {
+    var m = /T(\d\d):(\d\d)/.exec(String(iso || ''));
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+
+  function renderRain(outlook) {
+    var cells = radarEls.cells;
+    ['Now', '+15', '+30'].forEach(function (label, i) {
+      var cell = cells[i];
+      var slot = outlook && outlook.slots[i];
+      cell.className = 'rc ' + (slot ? 'rl-' + slot.level : 'rl-none');
+      cell.querySelector('b').textContent = label;
+      cell.querySelector('span').textContent = slot ? slot.label : '—';
+    });
+  }
+
+  function renderAlert(outlook) {
+    var banner = $('alert');
+    var alert = outlook && outlook.alert;
+    if (!alert) {
+      banner.hidden = true;
+      radar.lastAlertKey = null;
+      radar.dismissed = null;
+      return;
+    }
+    $('alert-text').textContent = alert.text;
+    var muted = radar.dismissed && radar.dismissed.key === alert.key && Date.now() - radar.dismissed.at < 10 * 60 * 1000;
+    banner.hidden = Boolean(muted);
+    if (alert.key !== radar.lastAlertKey) {
+      radar.lastAlertKey = alert.key;
+      radar.dismissed = null;
+      banner.hidden = false;
+      if (hooks.sound()) chime();
+    }
+  }
+
+  var audio = null;
+  function unlockAudio() {
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audio) audio = new Ctx();
+      if (audio.state === 'suspended') audio.resume();
+    } catch (err) { /* no audio */ }
+  }
+
+  function chime() {
+    if (!audio) return;
+    try {
+      var t = audio.currentTime;
+      [880, 660, 880].forEach(function (freq, i) {
+        var osc = audio.createOscillator();
+        var gain = audio.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t + i * 0.22);
+        gain.gain.exponentialRampToValueAtTime(0.18, t + i * 0.22 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.22 + 0.2);
+        osc.connect(gain);
+        gain.connect(audio.destination);
+        osc.start(t + i * 0.22);
+        osc.stop(t + i * 0.22 + 0.22);
+      });
+    } catch (err) { /* ignore */ }
+  }
+
+  function refreshWeather(p) {
+    return fetchJson(weatherUrl(p), 9000).then(function (json) {
+      var slots = G.slotsFromOpenMeteo(json);
+      var outlook = slots ? G.rainOutlook(slots) : null;
+      renderRain(outlook);
+      renderAlert(outlook);
+      var d = json && json.daily;
+      if (d && d.sunrise && d.sunset && d.time) {
+        var rise = clockOf(d.sunrise[0]);
+        var set = clockOf(d.sunset[0]);
+        if (rise != null && set != null) {
+          writeJson(SUN_KEY, { day: d.time[0], rise: rise, set: set, lat: p.lat, lon: p.lon });
+          hooks.onSun();
+        }
+      }
+      radarEls.note.hidden = true;
+    }).catch(function () {
+      renderRain(null);
+      renderAlert(null);
+      radarEls.note.hidden = false;
+      radarEls.note.textContent = navigator.onLine === false ? 'Offline' : 'Radar unavailable';
+    });
+  }
+
+  function movedFar(p) {
+    return !radar.builtFor || G.distanceMiles(radar.builtFor.lat, radar.builtFor.lon, p.lat, p.lon) > 0.5;
+  }
+
+  function refreshRadar(force) {
+    if (!radarEls.map) return;
+    if (document.visibilityState !== 'visible') return;
+    if (navigator.onLine === false) {
+      renderRain(null);
+      radarEls.note.hidden = false;
+      radarEls.note.textContent = 'Offline';
+      return;
+    }
+    getPosition().then(function (p) {
+      if (!p) {
+        radarEls.note.hidden = false;
+        radarEls.note.textContent = posState === 'denied' ? 'Location off · tap' : 'Finding you… · tap';
+        return;
+      }
+      radarEls.note.hidden = true;
+      var theme = hooks.theme();
+      var stale = Date.now() - radar.builtAt > 5 * 60 * 1000;
+      var jobs = [refreshWeather(p)];
+      if (force || stale || movedFar(p) || radar.builtTheme !== theme) jobs.push(buildRadar(p, theme));
+      return Promise.all(jobs);
+    });
+  }
+
+  function initRadar() {
+    radarEls.map = $('map');
+    radarEls.stage = $('map-stage');
+    radarEls.stamp = $('map-stamp');
+    radarEls.note = $('map-note');
+    radarEls.cells = Array.prototype.slice.call(document.querySelectorAll('#rain .rc'));
+    radarEls.note.addEventListener('click', function () { refreshRadar(true); });
+    $('alert').addEventListener('click', function () {
+      if (radar.lastAlertKey) radar.dismissed = { key: radar.lastAlertKey, at: Date.now() };
+      $('alert').hidden = true;
+    });
+    document.addEventListener('pointerdown', unlockAudio);
+    window.setInterval(function () { refreshRadar(false); }, 3 * 60 * 1000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') refreshRadar(false);
+    });
+    window.addEventListener('online', function () { refreshRadar(true); });
+    window.addEventListener('resize', function () { refreshRadar(true); });
+    renderRain(null);
+    refreshRadar(true);
+  }
+
+  function init(options) {
+    hooks = options;
+    initNearby();
+    initRadar();
+    renderNearby();
+  }
+
+  globalThis.RouteExtras = {
+    init: init,
+    update: updateNearby,
+    themeChanged: function () { refreshRadar(false); },
+    position: function () { return pos; },
+    testChime: function () { unlockAudio(); chime(); }
+  };
+})();

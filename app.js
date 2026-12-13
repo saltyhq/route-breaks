@@ -1,8 +1,12 @@
-/* global BreakPlan, navigator, localStorage */
+/* global BreakPlan, RouteGeo, RouteExtras, navigator, localStorage */
 (function () {
   'use strict';
 
   var BP = globalThis.BreakPlan;
+  var G = globalThis.RouteGeo;
+  var DEFAULT_POS = { lat: 41.5582, lon: -73.0515 }; /* Waterbury, CT until the phone shares a location */
+  var SUN_KEY = 'route-breaks.sun';
+  var THEME_COLOR = { day: '#ffffff', night: '#070708' };
   var DEFAULT_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSfuyvLVkfWOyldXTMMmZfLTITOBORbB9-82zgh_UzHJ4XAJ2Q/viewform';
   var STORAGE_KEY = 'route-breaks.v1';
 
@@ -26,7 +30,6 @@
     inc: document.getElementById('stop-inc'),
     currentStop: document.getElementById('current-stop'),
     plan: document.getElementById('plan'),
-    cadence: document.getElementById('cadence'),
     breaks: document.getElementById('breaks'),
     endRow: document.getElementById('end-row'),
     form: document.getElementById('route-form'),
@@ -36,8 +39,15 @@
     error: document.getElementById('form-error'),
     mileage: document.getElementById('mileage'),
     alerts: document.getElementById('alerts'),
-    hint: document.getElementById('alert-hint'),
-    shift: document.getElementById('shift-hours'),
+    theme: document.getElementById('theme'),
+    sound: document.getElementById('sound'),
+    segShift: Array.prototype.slice.call(document.querySelectorAll('#seg-shift [data-v]')),
+    segDelay: Array.prototype.slice.call(document.querySelectorAll('#seg-delay [data-v]')),
+    settings: document.getElementById('settings'),
+    toGo: document.getElementById('to-go'),
+    toGoSub: document.getElementById('to-go-sub'),
+    doneSub: document.getElementById('done-sub'),
+    stats: document.getElementById('stats'),
     formUrl: document.getElementById('form-url'),
     resetForm: document.getElementById('reset-form'),
     clearDay: document.getElementById('clear-day'),
@@ -49,6 +59,9 @@
   fillFormFromState();
   renderAll();
   bind();
+  applyTheme();
+  els.settings.open = !getPlan();
+  startExtras();
   armClock();
   registerSw();
   if (state.wake) acquireWake();
@@ -58,8 +71,11 @@
       stops: null,
       startMinutes: null,
       shiftHours: BP.DEFAULT_SHIFT_HOURS,
+      delayMinutes: BP.DEFAULT_FIRST_STOP_OFFSET,
       formUrl: DEFAULT_FORM_URL,
       wake: false,
+      sound: false,
+      theme: 'auto',
       currentStop: null
     };
     try {
@@ -70,11 +86,17 @@
       if (Number.isInteger(data.startMinutes) && data.startMinutes >= 0 && data.startMinutes < 1440) {
         base.startMinutes = data.startMinutes;
       }
-      if (typeof data.shiftHours === 'number' && data.shiftHours > 0 && data.shiftHours <= 18) {
+      /* Settings saved before v2 held the old 10h default; peak season starts fresh at 12h. */
+      if (data.ver >= 2 && typeof data.shiftHours === 'number' && data.shiftHours > 0 && data.shiftHours <= 18) {
         base.shiftHours = data.shiftHours;
+      }
+      if (data.ver >= 2 && Number.isInteger(data.delayMinutes) && data.delayMinutes >= 0 && data.delayMinutes <= 180) {
+        base.delayMinutes = data.delayMinutes;
       }
       if (typeof data.formUrl === 'string') base.formUrl = data.formUrl;
       base.wake = Boolean(data.wake);
+      base.sound = Boolean(data.sound);
+      if (data.theme === 'day' || data.theme === 'night' || data.theme === 'auto') base.theme = data.theme;
       if (Number.isInteger(data.currentStop) && data.currentStop >= 0) base.currentStop = data.currentStop;
     } catch (err) {
       return base;
@@ -87,9 +109,13 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         stops: state.stops,
         startMinutes: state.startMinutes,
+        ver: 2,
         shiftHours: state.shiftHours,
+        delayMinutes: state.delayMinutes,
         formUrl: state.formUrl,
         wake: state.wake,
+        sound: state.sound,
+        theme: state.theme,
         currentStop: state.currentStop
       }));
     } catch (err) {
@@ -109,6 +135,15 @@
         }
         persist();
       }
+    }
+    var themeParam = params.get('theme');
+    if (themeParam === 'day' || themeParam === 'night' || themeParam === 'auto') {
+      state.theme = themeParam;
+      persist();
+    }
+    if (params.get('delay') && /^\d{1,3}$/.test(params.get('delay')) && Number(params.get('delay')) <= 180) {
+      state.delayMinutes = Number(params.get('delay'));
+      persist();
     }
     if (params.get('shift')) {
       var hours = parseHours(params.get('shift'));
@@ -134,7 +169,8 @@
     return BP.buildPlan({
       stops: state.stops,
       startMinutes: state.startMinutes,
-      shiftHours: state.shiftHours
+      shiftHours: state.shiftHours,
+      firstStopOffsetMinutes: state.delayMinutes
     });
   }
 
@@ -145,9 +181,10 @@
   }
 
   function fillFormFromState() {
-    els.shift.value = String(state.shiftHours);
+    renderSegs();
     els.formUrl.value = state.formUrl;
     els.wake.checked = Boolean(state.wake);
+    els.sound.checked = Boolean(state.sound);
     if (state.stops != null && state.startMinutes != null) {
       els.stops.value = String(state.stops);
       els.start.value = BP.formatTimeInput(state.startMinutes);
@@ -165,6 +202,12 @@
     renderAlerts();
     renderWakeStatus();
     renderNet();
+    updateExtras();
+  }
+
+  function renderSegs() {
+    els.segShift.forEach(function (b) { b.classList.toggle('is-on', Number(b.getAttribute('data-v')) === state.shiftHours); });
+    els.segDelay.forEach(function (b) { b.classList.toggle('is-on', Number(b.getAttribute('data-v')) === state.delayMinutes); });
   }
 
   function renderNow() {
@@ -185,8 +228,9 @@
 
     if (!plan || !target) {
       els.kicker.textContent = 'Route';
-      els.when.textContent = 'Add stops and a start time';
-      els.meta.textContent = '200 7:30 or 187 730';
+      els.when.textContent = 'Set stops + start below';
+      els.meta.textContent = '';
+      els.stats.hidden = true;
       els.stepper.hidden = true;
       els.pace.hidden = true;
       document.title = 'Route Breaks';
@@ -195,24 +239,30 @@
 
     var event = target.event;
     var whenClock = BP.formatClock(event.atMinutes);
+    var goal = event.kind === 'end' ? plan.stops : event.afterStop;
     if (target.phase === 'done') {
       els.kicker.textContent = 'Shift';
       els.when.textContent = 'Over at ' + BP.formatClock(plan.endMinutes).text;
       els.meta.textContent = plan.stops + ' stops';
+      goal = plan.stops;
     } else if (event.kind === 'end') {
       els.kicker.textContent = 'Shift end';
-      els.when.textContent = whenClock.text + ' · finish stop ' + plan.stops;
+      els.when.textContent = whenClock.text;
       els.meta.textContent = '';
     } else {
       els.kicker.textContent = 'Break ' + event.index;
-      els.when.textContent = whenClock.text + ' · after stop ' + event.afterStop;
+      els.when.textContent = whenClock.text + ' · stop ' + event.afterStop;
       var leg = event.index === 3 ? event.stopsToNext + ' to finish' : event.stopsToNext + ' to next';
-      var prefix = target.now < plan.startMinutes ? 'Starts ' + BP.formatClock(plan.startMinutes).text + ' · ' : '';
-      els.meta.textContent = prefix + event.stopsLeft + ' left · ' + leg;
+      var prefix = target.now < plan.firstStopMinutes ? 'Stop 1 ~' + BP.formatClock(plan.firstStopMinutes).text + ' · ' : '';
+      els.meta.textContent = prefix + event.stopsLeft + ' left after · ' + leg;
     }
 
+    var done = state.currentStop == null ? 0 : state.currentStop;
+    els.toGo.textContent = String(Math.max(0, goal - done));
+    els.toGoSub.textContent = event.kind === 'end' || target.phase === 'done' ? 'to finish' : 'to stop ' + goal;
+    els.doneSub.textContent = 'of ' + plan.stops;
+    els.stats.hidden = false;
     els.stepper.hidden = false;
-    els.pace.hidden = false;
     if (document.activeElement !== els.currentStop) {
       els.currentStop.value = state.currentStop == null ? '' : String(state.currentStop);
     }
@@ -233,8 +283,9 @@
   function renderPace(plan) {
     var expected = BP.expectedStop(plan, clockMinutes());
     els.pace.className = 'pace';
+    els.pace.hidden = state.currentStop == null;
     if (state.currentStop == null) {
-      els.pace.textContent = 'Tap + as you finish each stop';
+      els.pace.hidden = true;
       return;
     }
     var delta = state.currentStop - expected;
@@ -258,7 +309,6 @@
     }
     els.plan.hidden = false;
     var target = BP.nextTarget(plan, clockMinutes());
-    els.cadence.textContent = plan.segmentStops + ' per leg · ' + BP.formatDuration(plan.segmentMinutes);
     els.breaks.replaceChildren();
     plan.breaks.forEach(function (item) {
       var li = document.createElement('li');
@@ -267,42 +317,20 @@
         li.classList.add(target.phase === 'now' ? 'is-due' : 'is-next');
       }
       var clock = BP.formatClock(item.atMinutes);
-      var leg = item.index === 3 ? item.stopsToNext + ' to finish' : item.stopsToNext + ' to next';
-
-      var time = document.createElement('div');
-      time.className = 'break-time';
-      var hh = document.createElement('span');
-      hh.className = 'hh';
-      hh.textContent = clock.compact;
-      var suf = document.createElement('span');
-      suf.className = 'suf';
-      suf.textContent = clock.suffix;
-      time.appendChild(hh);
-      time.appendChild(suf);
-
-      var main = document.createElement('div');
-      main.className = 'break-main';
-      var stop = document.createElement('div');
-      stop.className = 'break-stop';
-      stop.textContent = 'Stop ' + item.afterStop;
-      var left = document.createElement('div');
-      left.className = 'break-left';
-      left.textContent = item.stopsLeft + ' left';
-      main.appendChild(stop);
-      main.appendChild(left);
-
-      var next = document.createElement('div');
-      next.className = 'break-next';
-      next.textContent = leg;
-
-      li.appendChild(time);
-      li.appendChild(main);
-      li.appendChild(next);
+      function line(cls, text) {
+        var el = document.createElement('div');
+        el.className = cls;
+        el.textContent = text;
+        li.appendChild(el);
+      }
+      line('break-time', clock.compact + ' ' + clock.suffix.toLowerCase().charAt(0) + 'm');
+      line('break-stop', 'Stop ' + item.afterStop);
+      line('break-left', item.stopsLeft + ' left');
       els.breaks.appendChild(li);
     });
 
     var end = BP.formatClock(plan.endMinutes);
-    els.endRow.textContent = 'End ' + end.text + ' · ' + plan.stops + ' stops';
+    els.endRow.textContent = 'Ends ' + end.text + ' · ' + plan.stops + ' stops';
     els.endRow.className = 'end-row';
     if (target.event.kind === 'end' && target.phase !== 'done') {
       els.endRow.classList.add(target.phase === 'now' ? 'is-due' : 'is-next');
@@ -340,7 +368,7 @@
 
   function renderWakeStatus() {
     if (!('wakeLock' in navigator)) {
-      els.wakeStatus.textContent = 'This phone has no screen wake lock.';
+      els.wakeStatus.textContent = 'No wake lock on this phone.';
       return;
     }
     if (!state.wake) {
@@ -348,8 +376,8 @@
       return;
     }
     els.wakeStatus.textContent = wakeSentinel
-      ? 'Screen stays on while Breaks is open.'
-      : 'Wake lock is on. Toggle again if the screen still sleeps.';
+      ? 'Screen stays on while open.'
+      : 'Wake lock pending. Toggle if it sleeps.';
   }
 
   function renderNet() {
@@ -402,6 +430,8 @@
     showError('');
     renderAll();
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    els.settings.open = false;
+    window.scrollTo(0, 0);
   }
 
   function nudge(delta) {
@@ -492,9 +522,7 @@
     }
     var ics = BP.buildIcs(plan, { when: new Date(), timeZone: timeZone });
     var target = BP.nextTarget(plan, clockMinutes());
-    els.hint.textContent = target.phase === 'done'
-      ? 'This shift is already over today, so the alerts are in the past.'
-      : 'Calendar banners 10 min before and at each break, plus shift end.';
+    els.alerts.textContent = target.phase === 'done' ? 'Shift over · alerts are past' : 'Add break alerts';
     var file;
     try {
       file = new File([ics], 'route-breaks.ics', { type: 'text/calendar' });
@@ -528,12 +556,21 @@
     els.combo.addEventListener('input', function () { lastSource = 'combo'; showError(''); });
     els.stops.addEventListener('input', function () { lastSource = 'split'; showError(''); });
     els.start.addEventListener('input', function () { lastSource = 'split'; showError(''); });
-    els.shift.addEventListener('input', function () {
-      var hours = parseHours(els.shift.value);
-      if (hours == null) return;
-      state.shiftHours = hours;
-      persist();
-      renderAll();
+    els.segShift.forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.shiftHours = Number(b.getAttribute('data-v'));
+        persist();
+        renderSegs();
+        renderAll();
+      });
+    });
+    els.segDelay.forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.delayMinutes = Number(b.getAttribute('data-v'));
+        persist();
+        renderSegs();
+        renderAll();
+      });
     });
     els.formUrl.addEventListener('input', function () {
       state.formUrl = els.formUrl.value.trim();
@@ -558,6 +595,16 @@
       els.formUrl.value = DEFAULT_FORM_URL;
       persist();
       renderMileage();
+    });
+    els.sound.addEventListener('change', function () {
+      state.sound = els.sound.checked;
+      persist();
+      if (state.sound) RouteExtras.testChime();
+    });
+    els.theme.addEventListener('click', function () {
+      state.theme = state.theme === 'auto' ? 'day' : state.theme === 'day' ? 'night' : 'auto';
+      persist();
+      applyTheme();
     });
     els.wake.addEventListener('change', function () {
       state.wake = els.wake.checked;
@@ -585,11 +632,15 @@
       if (document.visibilityState !== 'visible') return;
       renderNow();
       renderPlan();
+      applyTheme();
+      updateExtras();
       if (state.wake) acquireWake();
     });
     window.addEventListener('pageshow', function () {
       renderNow();
       renderPlan();
+      applyTheme();
+      updateExtras();
     });
     document.addEventListener('pointerdown', function () {
       if (state.wake && !wakeSentinel) acquireWake();
@@ -601,8 +652,58 @@
     window.setTimeout(function () {
       renderNow();
       renderPlan();
+      applyTheme();
+      updateExtras();
       armClock();
     }, delay);
+  }
+
+  /* ---------- day / night ---------- */
+
+  function localDay(date) {
+    function pad(n) { return n < 10 ? '0' + n : String(n); }
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  }
+
+  function sunToday(now) {
+    try {
+      var saved = JSON.parse(localStorage.getItem(SUN_KEY));
+      if (saved && saved.day === localDay(now) && Number.isInteger(saved.rise) && Number.isInteger(saved.set)) {
+        return { rise: saved.rise, set: saved.set };
+      }
+    } catch (err) { /* fall through to the offline calc */ }
+    var where = (globalThis.RouteExtras && RouteExtras.position()) || DEFAULT_POS;
+    return G.sunTimes(now, where.lat, where.lon, -now.getTimezoneOffset()) || G.FALLBACK_SUN;
+  }
+
+  function resolvedTheme() {
+    var now = new Date();
+    return G.resolveTheme(state.theme, now.getHours() * 60 + now.getMinutes(), sunToday(now));
+  }
+
+  function applyTheme() {
+    var theme = resolvedTheme();
+    var changed = document.documentElement.getAttribute('data-theme') !== theme;
+    document.documentElement.setAttribute('data-theme', theme);
+    var meta = document.getElementById('meta-theme');
+    if (meta) meta.setAttribute('content', THEME_COLOR[theme]);
+    var icon = theme === 'night' ? '☾' : '☀';
+    els.theme.textContent = state.theme === 'auto' ? 'Auto ' + icon : (theme === 'night' ? 'Night ' : 'Day ') + icon;
+    if (changed && globalThis.RouteExtras) RouteExtras.themeChanged();
+  }
+
+  function startExtras() {
+    RouteExtras.init({
+      onSun: applyTheme,
+      theme: resolvedTheme,
+      sound: function () { return state.sound; }
+    });
+    updateExtras();
+  }
+
+  function updateExtras() {
+    if (!globalThis.RouteExtras) return;
+    RouteExtras.update(getPlan(), clockMinutes());
   }
 
   function registerSw() {

@@ -1,5 +1,7 @@
 # Route Breaks
 
+**v4 (peak season):** day/night theme that flips at sunrise/sunset, hero timer with *to go* / *done* stop counts, breaks spaced from the first stop (default 45 min after start) across a 12 h shift (10/11/12 h and 30/45/60 min in Settings), nearby deli / pizza / gas / grocery that opens itself 30 min before each break (OpenStreetMap via Overpass, Nominatim fallback), a live NEXRAD rain radar (Iowa Environmental Mesonet, last 30 min) with Open-Meteo Now / +15 / +30 and a heavy-rain banner. Basemap: Esri Canvas gray (light/dark). The radar, nearby list and weather need signal; the break clock works offline. Heavy-rain alerts only fire while the app is open (iOS gives web apps no background push).
+
 Glanceable break clock for a delivery route. One dark screen, huge countdown, three breaks split evenly by time and by stops. Built as a single static folder: no build step, no framework, works offline after the first load, and can be added to an iPhone Home Screen.
 
 Orange (`#ff7a18`) is the accent. The big number turns green, yellow, orange, or red as the next break gets close.
@@ -10,7 +12,7 @@ Orange (`#ff7a18`) is the accent. The big number turns green, yellow, orange, or
    - Two fields, numeric keypad: `200` and `730`
    - Or one field: `200 7:30` or `187 730`
 2. Times from **5:00–11:59** are AM. Anything else is PM unless you type `am` or `pm`. `1730` is 5:30 PM. `400` is 4:00 PM.
-3. The shift is **10 hours** unless you change it in Settings. Reopening the app restores the last route, the stop counter, and the form link.
+3. The shift is **12 hours** (peak) with the first stop **45 minutes** after the start time; change both in Settings. Reopening the app restores the last route, the stop counter, and the form link.
 4. Three breaks divide the shift into four equal time legs. Stops use the same split: each of the first three legs is `ceil(stops / 4)`, and the last leg is the remainder.
    - `200` at `7:30` → breaks at **10:00, 12:30, 3:00**, end **5:30 PM**, after stops **50 / 100 / 150**
    - `187` at `730` → after stops **47 / 94 / 141**, then **46** to finish

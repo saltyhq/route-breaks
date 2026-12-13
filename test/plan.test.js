@@ -17,7 +17,11 @@ assert.equal(morning.stops, 200);
 assert.equal(morning.startMinutes, at(7, 30));
 assert.equal(plan.parseRouteInput('200 7:30 AM').startMinutes, at(7, 30));
 
-var full = plan.buildPlan(morning);
+/* Old 10h / no-delay math, now explicit. */
+function legacy(input) {
+  return plan.buildPlan({ stops: input.stops, startMinutes: input.startMinutes, shiftHours: 10, firstStopOffsetMinutes: 0 });
+}
+var full = legacy(morning);
 assert.equal(full.segmentStops, 50);
 assert.equal(full.shiftHours, 10);
 assert.deepEqual(full.breaks.map(function (b) { return b.afterStop; }), [50, 100, 150]);
@@ -35,7 +39,7 @@ var odd = plan.parseRouteInput('187 730');
 assert.equal(odd.stops, 187);
 assert.equal(odd.startMinutes, at(7, 30));
 
-var oddPlan = plan.buildPlan(odd);
+var oddPlan = legacy(odd);
 assert.equal(oddPlan.segmentStops, 47);
 assert.deepEqual(oddPlan.breaks.map(function (b) { return b.afterStop; }), [47, 94, 141]);
 assert.deepEqual(oddPlan.breaks.map(function (b) { return b.stopsLeft; }), [140, 93, 46]);
@@ -100,7 +104,7 @@ assert.equal(after.phase, 'countdown');
 assert.equal(after.event.index, 3);
 
 /* Overnight: 8:00 PM start, 1:00 AM is inside the shift. */
-var night = plan.buildPlan({ stops: 200, startMinutes: at(20, 0), shiftHours: 10 });
+var night = plan.buildPlan({ stops: 200, startMinutes: at(20, 0), shiftHours: 10, firstStopOffsetMinutes: 0 });
 assert.equal(plan.formatClock(night.endMinutes).text, '6:00 AM');
 assert.equal(plan.alignNow(at(1, 0), night), at(1, 0) + 1440);
 assert.equal(plan.alignNow(at(18, 0), night), at(18, 0));
@@ -135,6 +139,183 @@ var icsOdd = plan.buildIcs(oddPlan, {
 assert.match(icsOdd, /SUMMARY:Break 1 after stop 47/);
 assert.match(icsOdd, /SUMMARY:Break 2 after stop 94/);
 assert.match(icsOdd, /SUMMARY:Break 3 after stop 141/);
+
+
+
+/* --- peak defaults: 12h shift, first stop 45 min after start --- */
+var peak = plan.buildPlan(morning);
+assert.equal(plan.DEFAULT_SHIFT_HOURS, 12);
+assert.equal(plan.DEFAULT_FIRST_STOP_OFFSET, 45);
+assert.equal(peak.shiftHours, 12);
+assert.equal(peak.firstStopOffsetMinutes, 45);
+assert.equal(peak.firstStopMinutes, at(8, 15));
+assert.equal(peak.endMinutes, at(19, 30));
+assert.equal(peak.segmentMinutes, 168.75);
+assert.deepEqual(peak.breaks.map(function (b) { return plan.formatClock(b.atMinutes).text; }), ['11:04 AM', '1:53 PM', '4:41 PM']);
+assert.deepEqual(peak.breaks.map(function (b) { return b.afterStop; }), [50, 100, 150]);
+/* breaks are equally spaced from the first stop to the end of the shift */
+assert.ok(Math.abs(peak.breaks[1].atMinutes - peak.breaks[0].atMinutes - peak.segmentMinutes) <= 0.5);
+assert.ok(Math.abs(peak.endMinutes - peak.breaks[2].atMinutes - peak.segmentMinutes) <= 0.5);
+assert.ok(Math.abs(peak.breaks[0].atMinutes - peak.firstStopMinutes - peak.segmentMinutes) <= 0.5);
+/* adjustable: 60 min delay with an 11h shift, and 30 min with 10h */
+var p60 = plan.buildPlan({ stops: 200, startMinutes: at(7, 30), shiftHours: 11, firstStopOffsetMinutes: 60 });
+assert.equal(p60.segmentMinutes, 150);
+assert.deepEqual(p60.breaks.map(function (b) { return plan.formatClock(b.atMinutes).text; }), ['11:00 AM', '1:30 PM', '4:00 PM']);
+var p30 = plan.buildPlan({ stops: 200, startMinutes: at(7, 30), shiftHours: 10, firstStopOffsetMinutes: 30 });
+assert.equal(p30.segmentMinutes, 142.5);
+assert.equal(plan.buildPlan({ stops: 200, startMinutes: at(7, 30), firstStopOffsetMinutes: 500 }), null);
+assert.equal(plan.buildPlan({ stops: 200, startMinutes: at(7, 30), firstStopOffsetMinutes: -5 }), null);
+/* no stops expected before the first stop; pace runs from the first stop */
+assert.equal(plan.expectedStop(peak, at(8, 0)), 0);
+assert.equal(plan.expectedStop(peak, at(8, 15) + 337.5), 100);
+assert.equal(plan.expectedStop(peak, at(19, 30)), 200);
+/* pre-break window follows the shifted breaks */
+assert.equal(plan.preBreakWindow(peak, at(10, 33)), null);
+assert.equal(plan.preBreakWindow(peak, at(10, 34)).index, 1);
+assert.equal(plan.preBreakWindow(peak, at(10, 34)).minutes, 30);
+
+/* --- 30-minute pre-break window --- */
+var g = require('../geo.js');
+assert.equal(plan.preBreakWindow(full, at(9, 29)), null);
+assert.equal(plan.preBreakWindow(full, at(9, 30)).index, 1);
+assert.equal(plan.preBreakWindow(full, at(9, 30)).minutes, 30);
+assert.equal(plan.preBreakWindow(full, at(9, 59)).minutes, 1);
+assert.equal(plan.preBreakWindow(full, at(10, 0)), null);
+assert.equal(plan.preBreakWindow(full, at(12, 15)).index, 2);
+assert.equal(plan.preBreakWindow(full, at(14, 45)).index, 3);
+assert.equal(plan.preBreakWindow(full, at(16, 0)), null);
+assert.equal(plan.preBreakWindow(null, at(9, 40)), null);
+
+/* --- distance --- */
+assert.ok(Math.abs(g.distanceMiles(41.5582, -73.0515, 41.5582, -73.0515)) < 1e-9);
+var nyc = g.distanceMiles(40.7128, -74.006, 41.5582, -73.0515); /* NYC to Waterbury, about 76 mi */
+assert.ok(nyc > 70 && nyc < 82, String(nyc));
+assert.equal(g.formatMiles(0.04), '0.1 mi');
+assert.equal(g.formatMiles(0.46), '0.5 mi');
+assert.equal(g.formatMiles(12.4), '12 mi');
+assert.equal(g.mapsLink({ lat: 41.5, lon: -73.1, name: "Amalfi's Pizza & Deli" }),
+  'https://maps.apple.com/?daddr=41.5,-73.1&q=Amalfi\'s%20Pizza%20%26%20Deli');
+
+/* --- place classification and grouping --- */
+assert.deepEqual(g.classifyPlace({ amenity: 'fuel', name: 'Shell' }), ['gas']);
+assert.deepEqual(g.classifyPlace({ shop: 'deli', name: 'Fulling Mills Deli' }), ['deli']);
+assert.deepEqual(g.classifyPlace({ amenity: 'restaurant', cuisine: 'pizza', name: 'Luigi' }), ['pizza']);
+assert.deepEqual(g.classifyPlace({ amenity: 'fast_food', name: "Amalfi's Pizza & Deli" }), ['pizza', 'deli']);
+assert.deepEqual(g.classifyPlace({ amenity: 'fast_food', name: 'Subs and Wings' }), ['deli']);
+assert.deepEqual(g.classifyPlace({ amenity: 'restaurant', name: 'Taco Bell' }), []);
+assert.deepEqual(g.classifyPlace({ shop: 'supermarket', name: 'Stop & Shop' }), ['grocery']);
+assert.deepEqual(g.classifyPlace({ shop: 'grocery', name: "Pat's" }), ['grocery']);
+assert.deepEqual(g.classifyPlace({ shop: 'convenience', name: 'Cumberland Farms' }), ['grocery']);
+assert.deepEqual(g.classifyPlace({ shop: 'clothes', name: 'Gap' }), []);
+assert.match(g.buildOverpassQuery(41.5, -73.0, 6000), /supermarket\|grocery\|convenience/);
+assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'Aldi' }], 'grocery')[0].cats[0], 'grocery');
+var overpass = { elements: [
+  { type: 'node', lat: 41.56, lon: -73.05, tags: { amenity: 'fuel', brand: 'Mobil' } },
+  { type: 'way', center: { lat: 41.6, lon: -73.0 }, tags: { shop: 'deli', name: 'Far Deli' } },
+  { type: 'node', lat: 41.5585, lon: -73.0515, tags: { shop: 'deli', name: 'Near Deli' } },
+  { type: 'node', lat: 41.5, lon: -73.0, tags: { amenity: 'bank', name: 'Bank' } }
+] };
+var places = g.parseOverpass(overpass);
+assert.equal(places.length, 3);
+var groups = g.groupPlaces(places, 41.5582, -73.0515, 4);
+assert.deepEqual(groups.deli.map(function (p) { return p.name; }), ['Near Deli', 'Far Deli']);
+assert.equal(groups.gas[0].name, 'Mobil');
+assert.equal(groups.pizza.length, 0);
+assert.deepEqual(groups.grocery, []);
+assert.ok(groups.deli[0].miles < groups.deli[1].miles);
+assert.equal(g.groupPlaces(places, 41.5582, -73.0515, 1).deli.length, 1);
+assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: '', display_name: 'Citgo, 1 Main St' }], 'gas')[0].name, 'Citgo');
+
+/* cache: 5 minutes and 0.3 mi */
+var cacheEntry = { at: 1000000, lat: 41.5582, lon: -73.0515 };
+assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 4 * 60000), true);
+assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 6 * 60000), false);
+assert.equal(g.cacheFresh(cacheEntry, 41.5700, -73.0515, 1000000 + 60000), false);
+
+/* --- heavy rain classification --- */
+assert.equal(g.classifyRain(0, 0).level, 'dry');
+assert.equal(g.classifyRain(0.5, 61).level, 'light');
+assert.equal(g.classifyRain(3, 63).level, 'moderate');
+assert.equal(g.classifyRain(5, 0).level, 'heavy');
+assert.equal(g.classifyRain(0.2, 65).level, 'heavy');
+assert.equal(g.classifyRain(0, 82).level, 'heavy');
+assert.equal(g.classifyRain(0.5, 95).kind, 'storm');
+assert.equal(g.classifyRain(0.5, 99).level, 'heavy');
+assert.equal(g.classifyRain(0.5, 81).level, 'moderate');
+assert.equal(g.classifyRain(1.5, 73).kind, 'snow');
+assert.equal(g.classifyRain(2.6, 71).level, 'heavy');
+var dryOutlook = g.rainOutlook([{ offset: 0, rate: 0, code: 0 }, { offset: 15, rate: 0, code: 1 }, { offset: 30, rate: 0, code: 2 }]);
+assert.equal(dryOutlook.alert, null);
+assert.equal(dryOutlook.worst, 'dry');
+var soon = g.rainOutlook([{ offset: 0, rate: 0.3, code: 61 }, { offset: 15, rate: 6, code: 65 }, { offset: 30, rate: 1, code: 61 }]);
+assert.equal(soon.alert.text, 'Heavy rain in ~15 min');
+assert.equal(soon.worst, 'heavy');
+assert.equal(g.rainOutlook([{ offset: 0, rate: 8, code: 82 }]).alert.text, 'Heavy rain now');
+assert.equal(g.rainOutlook([{ offset: 0, rate: 0, code: 0 }, { offset: 30, rate: 0, code: 96 }]).alert.text, 'Heavy storms in ~30 min');
+assert.equal(g.rainOutlook([{ offset: 0, rate: 0, code: 0 }, { offset: 15, rate: 3, code: 75 }]).alert.text, 'Heavy snow in ~15 min');
+
+/* Open-Meteo reply: values are mm per 15 minutes, so x4 for mm/h */
+var om = {
+  current: { time: '2026-12-12T19:45', interval: 900, precipitation: 0.1, weather_code: 61 },
+  minutely_15: {
+    time: ['2026-12-12T19:45', '2026-12-12T20:00', '2026-12-12T20:15', '2026-12-12T20:30'],
+    precipitation: [0.1, 0.2, 1.6, 0],
+    weather_code: [61, 61, 65, 0]
+  }
+};
+var slots = g.slotsFromOpenMeteo(om);
+assert.deepEqual(slots.map(function (s) { return s.offset; }), [0, 15, 30]);
+assert.ok(Math.abs(slots[0].rate - 0.4) < 1e-9);
+assert.ok(Math.abs(slots[2].rate - 6.4) < 1e-9);
+assert.equal(g.rainOutlook(slots).alert.text, 'Heavy rain in ~30 min');
+assert.equal(g.slotsFromOpenMeteo({}), null);
+
+/* --- radar tiles --- */
+var grid = g.tileGrid(41.5582, -73.0515, 8, 412, 150);
+assert.ok(grid.length >= 2 && grid.length <= 6, String(grid.length));
+assert.ok(grid.every(function (t) { return t.x >= 0 && t.x < 256 && t.y >= 0 && t.y < 256; }));
+assert.ok(grid.some(function (t) { return t.left <= 206 && t.left + 256 > 206 && t.top <= 75 && t.top + 256 > 75; }));
+assert.match(g.radarUrl('m10m', 8, 75, 95), /nexrad-n0q-900913-m10m\/8\/75\/95\.png$/);
+assert.match(g.radarUrl('', 8, 75, 95), /nexrad-n0q-900913\/8\/75\/95\.png$/);
+assert.match(g.baseUrl('night', 8, 75, 95), /World_Dark_Gray_Base\/MapServer\/tile\/8\/95\/75$/);
+assert.match(g.labelsUrl('night', 8, 75, 95), /World_Dark_Gray_Reference/);
+assert.match(g.baseUrl('day', 8, 75, 95), /World_Light_Gray_Base\/MapServer\/tile\/8\/95\/75$/);
+
+/* --- day / night --- */
+var dec12 = new Date(2026, 11, 12, 12, 0, 0);
+var sunDec = g.sunTimes(dec12, 41.5582, -73.0515, -300); /* Waterbury, EST */
+assert.ok(Math.abs(sunDec.rise - (7 * 60 + 8)) <= 6, 'rise ' + sunDec.rise);
+assert.ok(Math.abs(sunDec.set - (16 * 60 + 25)) <= 6, 'set ' + sunDec.set);
+var jun21 = new Date(2026, 5, 21, 12, 0, 0);
+var sunJun = g.sunTimes(jun21, 41.5582, -73.0515, -240); /* EDT */
+assert.ok(Math.abs(sunJun.rise - (5 * 60 + 25)) <= 8, 'rise ' + sunJun.rise);
+assert.ok(Math.abs(sunJun.set - (20 * 60 + 31)) <= 8, 'set ' + sunJun.set);
+assert.equal(g.sunTimes(jun21, 89, 0, 0), null);
+assert.equal(g.isNight(at(6, 0), sunDec), true);
+assert.equal(g.isNight(at(12, 0), sunDec), false);
+assert.equal(g.isNight(at(16, 30), sunDec), true);
+assert.equal(g.isNight(at(6, 45), null), false);
+assert.equal(g.isNight(at(17, 0), null), true);
+assert.equal(g.resolveTheme('auto', at(18, 0), sunDec), 'night');
+assert.equal(g.resolveTheme('auto', at(9, 0), sunDec), 'day');
+assert.equal(g.resolveTheme('day', at(23, 0), sunDec), 'day');
+assert.equal(g.resolveTheme('night', at(12, 0), sunDec), 'night');
+
+/* --- minimal UI keeps the essentials --- */
+var html2 = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+assert.match(html2, /src="\.\/geo\.js"/);
+assert.match(html2, /src="\.\/extras\.js"/);
+assert.match(html2, /id="theme"/);
+assert.ok(html2.indexOf('id="clear-day"') < html2.indexOf('id="mileage"'));
+assert.ok(html2.indexOf('id="mileage"') > html2.indexOf('id="alerts"'));
+var swText = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+assert.match(swText, /route-breaks-v4/);
+assert.match(swText, /\.\/geo\.js/);
+assert.match(swText, /\.\/extras\.js/);
+assert.match(swText, /url\.origin !== self\.location\.origin\) return/);
+var cssText = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+assert.match(cssText, /data-theme="day"/);
+assert.match(cssText, /data-theme="night"/);
 
 /* Relative paths, cache name, and the 180px home-screen icon. */
 function read(name) {
