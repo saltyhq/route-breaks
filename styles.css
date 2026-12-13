@@ -1672,3 +1672,43 @@ html { overscroll-behavior: none; }
 .card-foot { flex-wrap: wrap; row-gap: 10px; }
 .foot-acts { margin-left: auto; }
 .foot-acts .text-btn { white-space: nowrap; margin: 0; }
+
+/* ============ v21: radar at the bottom of the portrait main screen; smaller, inset landscape numbers ============ */
+@media not ((orientation: landscape) and (min-width: 640px)) {
+  html, body { height: 100%; overflow: hidden; }
+  .app { height: 100dvh; min-height: 0; overflow: hidden; }
+  .cols, .col-main { flex: 1 1 auto; min-height: 0; }
+  .main-radar {
+    flex: 1 1 auto; min-height: 0; margin: 0;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .main-radar .radar-top {
+    flex: none; display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px 6px; min-height: 0;
+  }
+  .main-radar .rain { flex: 1 1 auto; justify-content: flex-start; gap: 4px; }
+  .main-radar .rc { flex: 1 1 0; min-width: 0; padding: 4px 2px; }
+  .main-radar .radar-mode { flex: none; }
+  .main-radar .radar-mode button { padding: 6px 10px; font-size: 13px; }
+  .main-radar .radar-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .main-radar .map, .main-radar .map.is-windy { flex: 1 1 auto; height: auto; min-height: 0; }
+}
+@media (orientation: landscape) and (min-width: 640px) {
+  .main-radar { display: none !important; }
+  /* keep clear of the Dynamic Island / sensor housing and the edge pill in both landscape orientations */
+  .app {
+    --pad-l: calc(var(--safe-left) + 16px);
+    --pad-r: calc(var(--safe-right) + 16px);
+  }
+  .count, .now .count { font-size: min(150px, 34vh); }
+  .count.is-wide, .now .count.is-wide { font-size: min(104px, 24vh); }
+  .stats .stat-num, .now .stats .stat-num { font-size: min(78px, 18vh); }
+  .stats .stat { min-width: 0; overflow: hidden; }
+  .stats .stat-num { max-width: 100%; }
+}
+/* v21: ahead / behind in the status pill — blue when ahead, muted slate when behind, no red/orange */
+.auto-pill[data-tone="ahead"] { color: var(--prime); border-color: color-mix(in srgb, var(--prime) 35%, transparent); }
+.auto-pill[data-tone="ahead"]::before { background: var(--prime); }
+.auto-pill[data-tone="behind"] { color: var(--muted); }
+.auto-pill[data-tone="behind"]::before { background: var(--muted); }
+.auto-pill[data-tone="onpace"]::before { background: var(--accent); }

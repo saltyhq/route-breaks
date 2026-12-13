@@ -644,7 +644,7 @@
 
   function applyRadarPanel() {
     radarEls.body.hidden = !radar.open;
-    radarEls.head.setAttribute('aria-expanded', radar.open ? 'true' : 'false');
+    if (radarEls.head) radarEls.head.setAttribute('aria-expanded', radar.open ? 'true' : 'false');
     radarEls.panel.classList.toggle('is-open', radar.open);
   }
 
@@ -920,14 +920,9 @@
     radarEls.panel = $('radar-panel');
     radarEls.head = $('radar-btn');
     radarEls.body = $('radar-body');
-    radar.open = panelOpen('radar', true);
+    /* v21: the radar lives at the bottom of the portrait main screen and is always open */
+    radar.open = true;
     applyRadarPanel();
-    radarEls.head.addEventListener('click', function () {
-      radar.open = !radar.open;
-      savePanel('radar', radar.open);
-      applyRadarPanel();
-      if (radar.open) refreshRadar(true);
-    });
     radarEls.windy = $('windy');
     radarEls.modes = Array.prototype.slice.call(document.querySelectorAll('#radar-mode button'));
     radar.mode = readMode();

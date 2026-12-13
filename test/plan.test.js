@@ -456,7 +456,7 @@ assert.ok(rflat.every(function (p) { return p.est === true && p.driveMin >= 1; }
 
 /* --- new layout hooks --- */
 var htmlNow = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-['radar-btn', 'radar-body', 'rain', 'stop-inc', 'stop-dec', 'dock'].forEach(function (id) {
+['radar-panel', 'radar-body', 'rain', 'stop-inc', 'stop-dec', 'dock'].forEach(function (id) {
   assert.ok(htmlNow.indexOf('id="' + id + '"') >= 0 || htmlNow.indexOf('class="' + id + '"') >= 0, id);
 });
 assert.match(htmlNow, /data-cat="food"/);
@@ -464,7 +464,7 @@ assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v20/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v21/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -726,7 +726,14 @@ var RL = require('../route-log.js');
   assert.match(htmlV19, /id="book"/);
   assert.doesNotMatch(htmlV19, /auto-stop toggle|id="auto-toggle"|route-pk|route-note/i);
   var mainHtml = htmlV19.slice(htmlV19.indexOf('<main'), htmlV19.indexOf('</main>'));
-  assert.doesNotMatch(mainHtml, /id="radar-panel"|id="clear-day"|id="mileage"|id="break-log"/);
+  assert.doesNotMatch(mainHtml, /id="clear-day"|id="mileage"|id="break-log"/);
+  /* v21: radar lives on the portrait main screen, once */
+  assert.match(mainHtml, /id="radar-panel"/);
+  assert.equal(htmlV19.split('id="radar-panel"').length, 2);
+  assert.equal(htmlV19.split('id="map"').length, 2);
+  assert.doesNotMatch(htmlV19.slice(htmlV19.indexOf('id="book"')), /id="radar-panel"|id="rain"/);
+  assert.match(mainHtml, /id="radar-mode"/);
+  assert.match(htmlV19, /id="alert"/);
   assert.match(mainHtml, /id="stop-inc"/);
   assert.match(mainHtml, /id="done-stat"/);
   assert.doesNotMatch(htmlV19.slice(htmlV19.indexOf('id="tab-set"')), /id="stop-inc"|Stops done/);
@@ -866,4 +873,58 @@ var RL = require('../route-log.js');
   assert.match(h20, /id="route-addstop"[^>]*>Add missed stop/);
 })();
 
+
+/* ---------- v21: current pace for projecting upcoming break stops ---------- */
+(function () {
+  var H = 3600000;
+  var L = new Date(2026, 11, 13, 8, 0, 0).getTime();
+  var d = RL.emptyDay('2026-12-13');
+  assert.equal(RL.currentPace(d, L), 25);
+  d.loadedAt = L; d.doneAtLoad = 0; d.doneLog = [];
+  assert.equal(RL.currentPace(d, L + 60000), 25);
+  for (var i = 1; i <= 90; i += 1) RL.logDone(d, L + i * H / 30, i);
+  var p = RL.currentPace(d, L + 3 * H);
+  assert.ok(Math.abs(p - 30) < 0.6, 'pace ' + p);
+  for (var j = 91; j <= 200; j += 1) RL.logDone(d, L + 3 * H + (j - 90) * H / 80, j);
+  assert.equal(RL.currentPace(d, L + 4.4 * H), 40);
+  /* v20 day fields survive a clean round trip (v20 -> v21 keeps anchors) */
+  d.mismatchSince = null;
+  var c = RL.cleanDay(JSON.parse(JSON.stringify(d)), '2026-12-13');
+  assert.equal(c.doneAtLoad, 0);
+  assert.equal(c.doneLog.length, d.doneLog.length);
+  assert.equal(c.loadedAt, L);
+})();
+
+/* ---------- v21: on-track / ahead-behind ---------- */
+(function () {
+  var M = 60000;
+  var day0 = new Date(2026, 11, 13, 0, 0, 0).getTime();
+  var at = function (h, m) { return day0 + (h * 60 + (m || 0)) * M; };
+  /* loaded 8:00, end 5:30 PM, breaks 10:30 (15), 12:45 (15), 3:00 (30) -> 9.5 h - 1 h = 8.5 h rolling */
+  var base = { loadedAt: at(8), endMs: at(17, 30), stops: 170, breaks: [{ start: at(10, 30), min: 15 }, { start: at(12, 45), min: 15 }, { start: at(15), min: 30 }], parks: [] };
+  var o = Object.assign({}, base, { done: 0 });
+  assert.equal(RL.onTrack(o, at(8)).target, 0);
+  /* 10:00: 2 h elapsed of 8.5 -> 40 */
+  var t = RL.onTrack(Object.assign({}, base, { done: 40 }), at(10));
+  assert.ok(Math.abs(t.target - 40) < 0.1, 'target ' + t.target);
+  assert.equal(t.label, 'On pace');
+  assert.equal(RL.onTrack(Object.assign({}, base, { done: 48 }), at(10)).label, '8 ahead');
+  assert.equal(RL.onTrack(Object.assign({}, base, { done: 35 }), at(10)).label, '5 behind');
+  assert.equal(RL.onTrack(Object.assign({}, base, { done: 42 }), at(10)).label, 'On pace');
+  /* during the scheduled 10:30 break, rolling time doesn't advance: 10:40 same as 10:30 */
+  var a1 = RL.onTrack(Object.assign({}, base, { done: 0 }), at(10, 30)).target;
+  var a2 = RL.onTrack(Object.assign({}, base, { done: 0 }), at(10, 40)).target;
+  assert.equal(a1, a2);
+  /* an actual break taken early (10:00-10:20) replaces the scheduled one */
+  var early = Object.assign({}, base, { done: 0, parks: [{ kind: 'break', arr: at(10), dep: at(10, 20) }] });
+  var e1 = RL.onTrack(early, at(10, 50)).target;      /* 2 h 50 m clock - 20 min break = 2.5 h */
+  assert.ok(Math.abs(e1 - 170 * 150 / 505) < 0.1, 'early ' + e1); /* total rolling 570 - 20 - 15 - 30 */
+  /* a longer real lunch is removed at its actual length */
+  var lng = Object.assign({}, base, { done: 0, parks: [{ kind: 'lunch', arr: at(15), dep: at(15, 45) }] });
+  var l1 = RL.onTrack(lng, at(17, 30));
+  assert.equal(Math.round(l1.target), 170);
+  /* end of shift: on track = all stops */
+  assert.equal(Math.round(RL.onTrack(Object.assign({}, base, { done: 170 }), at(18)).target), 170);
+  assert.equal(RL.onTrack({ loadedAt: null, endMs: at(17), stops: 100 }, at(10)), null);
+})();
 console.log('all tests passed');

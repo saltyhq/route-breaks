@@ -67,6 +67,29 @@
       <ol id="breaks" class="breaks"></ol>
       <p id="end-row" class="end-row" hidden></p>
     </section>
+      <section id="radar-panel" class="radar card is-open main-radar" aria-label="Rain radar">
+        <div class="radar-head radar-top">
+          <span id="rain" class="rain" role="group" aria-label="Rain now, in 15 minutes, in 30 minutes">
+            <span class="rc rl-none"><b>Now</b><span>—</span></span>
+            <span class="rc rl-none"><b>+15</b><span>—</span></span>
+            <span class="rc rl-none"><b>+30</b><span>—</span></span>
+          </span>
+  <div id="radar-mode" class="radar-mode" role="group" aria-label="Radar source">
+            <button type="button" data-mode="rainviewer" aria-pressed="true">RainViewer</button>
+            <button type="button" data-mode="windy" aria-pressed="false">Windy</button>
+          </div>
+        </div>
+        <div id="radar-body" class="radar-body">
+        <div id="map" class="map">
+          <div id="map-stage" class="stage"></div>
+          <span class="me" aria-hidden="true"></span>
+          <span id="map-stamp" class="stamp"></span>
+          <button type="button" id="map-note" class="map-note" hidden>Finding you…</button>
+          <iframe id="windy" class="windy" title="Windy live radar" hidden loading="lazy" referrerpolicy="no-referrer-when-downgrade" allow="fullscreen"></iframe>
+          <p id="radar-msg" class="radar-msg" hidden></p>
+        </div>
+        </div>
+      </section>
     </div>
     </div>
   </main>
@@ -113,34 +136,6 @@
             <span id="break-log-status" class="blog-status" aria-live="polite"></span>
           </div>
           <span class="foot-acts"><button type="button" id="route-addstop" class="text-btn">Add missed stop</button><button type="button" id="route-clear" class="text-btn">Clear</button></span>
-        </div>
-      </section>
-
-      <section id="radar-panel" class="radar card is-open" aria-label="Rain radar">
-        <button type="button" id="radar-btn" class="radar-head" aria-expanded="true" aria-controls="radar-body">
-          <span class="panel-title">Radar</span>
-          <span id="rain" class="rain" role="group" aria-label="Rain now, in 15 minutes, in 30 minutes">
-            <span class="rc rl-none"><b>Now</b><span>—</span></span>
-            <span class="rc rl-none"><b>+15</b><span>—</span></span>
-            <span class="rc rl-none"><b>+30</b><span>—</span></span>
-          </span>
-          <span class="chev" aria-hidden="true">›</span>
-        </button>
-        <div id="radar-body" class="radar-body">
-        <div id="map" class="map">
-          <div id="map-stage" class="stage"></div>
-          <span class="me" aria-hidden="true"></span>
-          <span id="map-stamp" class="stamp"></span>
-          <button type="button" id="map-note" class="map-note" hidden>Finding you…</button>
-          <iframe id="windy" class="windy" title="Windy live radar" hidden loading="lazy" referrerpolicy="no-referrer-when-downgrade" allow="fullscreen"></iframe>
-          <p id="radar-msg" class="radar-msg" hidden></p>
-        </div>
-        <div class="radar-bar">
-          <div id="radar-mode" class="radar-mode" role="group" aria-label="Radar source">
-            <button type="button" data-mode="rainviewer" aria-pressed="true">RainViewer</button>
-            <button type="button" data-mode="windy" aria-pressed="false">Windy</button>
-          </div>
-        </div>
         </div>
       </section>
 

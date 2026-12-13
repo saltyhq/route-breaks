@@ -545,6 +545,63 @@
     return { pace: Math.round(clampPace(PACE.PRIOR * (1 - w) + clampPace(obs) * w) * 10) / 10, observed: Math.round(obs * 10) / 10, weight: Math.round(w * 100) / 100, cut: cut };
   }
 
+  /* v21: pace over the whole rolling day so far (prior 25 blended in, clamped 15-40). Used to
+   * project which stop he'll reach at an upcoming break time. */
+  function currentPace(day, now) {
+    if (!day || !num(day.loadedAt)) return PACE.PRIOR;
+    var hrs = rollingSec(day, day.loadedAt, now) / 3600;
+    if (hrs < 0.1) return PACE.PRIOR;
+    var obs = (doneAt(day, now) - baseDone(day)) / hrs;
+    var w = Math.min(1, hrs / PACE.FULL_TRUST_H);
+    return Math.round(clampPace(PACE.PRIOR * (1 - w) + clampPace(obs) * w) * 10) / 10;
+  }
+
+  /* v21: on-track count at now.
+   * onTrack = totalStops x (rolling elapsed since Packages loaded / rolling time from Packages loaded to shift end).
+   * Break time removed: each scheduled break (15/15/30) counts as planned until a real break/lunch is taken
+   * near it; then the actual break replaces it. opts: { loadedAt, endMs, stops, done, breaks: [{start, min}], parks } */
+  function breakIntervals(o) {
+    var sched = (o.breaks || []).map(function (b) { return { start: b.start, end: b.start + b.min * 60000, used: false }; });
+    var out = [];
+    var actual = (o.parks || []).filter(function (p) { return p.kind === 'break' || p.kind === 'lunch'; });
+    actual.forEach(function (p) {
+      var best = -1;
+      sched.forEach(function (b, i) {
+        if (b.used) return;
+        if (p.arr < b.start - 75 * 60000 || p.arr > b.end + 90 * 60000) return;
+        if (best < 0 || Math.abs(p.arr - b.start) < Math.abs(p.arr - sched[best].start)) best = i;
+      });
+      if (best >= 0) sched[best].used = true;
+      out.push({ start: p.arr, end: p.dep });
+    });
+    sched.forEach(function (b) { if (!b.used) out.push({ start: b.start, end: b.end }); });
+    return out;
+  }
+  function rollingBetween(iv, a, b) {
+    if (!(b > a)) return 0;
+    var cut = 0;
+    var list = iv.map(function (x) { return [Math.max(a, x.start), Math.min(b, x.end)]; }).filter(function (x) { return x[1] > x[0]; })
+      .sort(function (x, y) { return x[0] - y[0]; });
+    var cs = null, ce = null;
+    list.forEach(function (x) {
+      if (cs == null) { cs = x[0]; ce = x[1]; }
+      else if (x[0] <= ce) ce = Math.max(ce, x[1]);
+      else { cut += ce - cs; cs = x[0]; ce = x[1]; }
+    });
+    if (cs != null) cut += ce - cs;
+    return Math.max(0, b - a - cut);
+  }
+  function onTrack(o, now) {
+    if (!o || !num(o.loadedAt) || !num(o.endMs) || !(o.stops > 0) || o.endMs <= o.loadedAt) return null;
+    var iv = breakIntervals(o);
+    var total = rollingBetween(iv, o.loadedAt, o.endMs);
+    if (total <= 0) return null;
+    var el = rollingBetween(iv, o.loadedAt, Math.min(now, o.endMs));
+    var target = o.stops * el / total;
+    var delta = Math.round((num(o.done) ? o.done : 0) - target);
+    return { target: Math.round(target * 10) / 10, delta: delta, label: Math.abs(delta) <= 2 ? 'On pace' : delta > 0 ? delta + ' ahead' : (-delta) + ' behind' };
+  }
+
   /* Where the clock says he should be: count at the lag point + rolling time since x pace. */
   function expectedDone(day, now, paceInfo) {
     var pi = paceInfo || learnPace(day, now);
@@ -717,6 +774,8 @@
     doneAt: doneAt,
     logDone: logDone,
     learnPace: learnPace,
+    currentPace: currentPace,
+    onTrack: onTrack,
     expectedDone: expectedDone,
     countCheck: countCheck,
     rescaleDoneLog: rescaleDoneLog,

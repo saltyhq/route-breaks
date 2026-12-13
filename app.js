@@ -243,6 +243,53 @@
     els.segDelay.forEach(function (b) { b.classList.toggle('is-on', Number(b.getAttribute('data-v')) === state.delayMinutes); });
   }
 
+  /* v21: break chips and To go follow the clock. A future break's stop is projected from the
+   * current count and pace; a past break keeps the stop he was on when he took it. */
+  var breakStopsMemo = { key: '', stops: null };
+  function projectedBreakStops(plan, target) {
+    if (!plan || !globalThis.RouteMap || !RouteMap.paceInfo) return null;
+    var info;
+    try { info = RouteMap.paceInfo(); } catch (err) { return null; }
+    var d0 = RouteMap.snapshot();
+    var RL0 = globalThis.RouteLog;
+    var done = state.currentStop == null ? 0 : state.currentStop;
+    var nowMin = target && target.now != null ? target.now : clockMinutes();
+    var midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    var pace = info.pace || 25;
+    var taken = (info.breaks || []).map(function (b) {
+      var d = new Date(b.arr);
+      return { kind: b.kind, min: d.getHours() * 60 + d.getMinutes() + (d < midnight ? -1440 : 0), done: b.done };
+    });
+    var out = [];
+    var used = {};
+    plan.breaks.forEach(function (b, i) {
+      var nextAt = i < 2 ? plan.breaks[i + 1].atMinutes : plan.endMinutes;
+      if (b.atMinutes > nowMin) {
+        /* future: count + pace x rolling minutes until then (skip planned breaks in between) */
+        var mins = b.atMinutes - nowMin;
+        plan.breaks.forEach(function (o) { if (o.atMinutes > nowMin && o.atMinutes < b.atMinutes) mins -= o.kindMin; });
+        var est = done + Math.round(pace * Math.max(0, mins) / 60);
+        out.push(Math.max(done, Math.min(plan.stops, est), i > 0 ? out[i - 1] : 0));
+        return;
+      }
+      /* past (or due now): the stop he was on when that break started */
+      var best = -1;
+      var want = b.index === 3 ? 'lunch' : 'break';
+      taken.forEach(function (t, k) {
+        if (used[k] || t.kind !== want) return;
+        if (t.min < b.atMinutes - 75 || t.min > nextAt) return;
+        if (best < 0 || Math.abs(t.min - b.atMinutes) < Math.abs(taken[best].min - b.atMinutes)) best = k;
+      });
+      if (best >= 0) { used[best] = true; out.push(taken[best].done); }
+      else {
+        /* no break recorded near then: the stop he was on at the planned time */
+        var at = RL0.doneAt(d0, midnight.getTime() + b.atMinutes * 60000);
+        out.push(at > 0 ? Math.min(at, done) : b.afterStop);
+      }
+    });
+    return out;
+  }
+
   function renderNow() {
     var minutes = clockMinutes();
     var clock = BP.formatClock(minutes);
@@ -273,7 +320,8 @@
 
     var event = target.event;
     var whenClock = BP.formatClock(event.atMinutes);
-    var goal = event.kind === 'end' ? plan.stops : event.afterStop;
+    var proj = projectedBreakStops(plan, target);
+    var goal = event.kind === 'end' ? plan.stops : (proj ? proj[event.index - 1] : event.afterStop);
     if (target.phase === 'done') {
       els.kicker.textContent = 'Shift';
       els.when.textContent = 'Over at ' + BP.formatClock(plan.endMinutes).text;
@@ -285,7 +333,7 @@
       els.meta.textContent = '';
     } else {
       els.kicker.textContent = 'Break ' + event.index;
-      els.when.textContent = whenClock.text + ' · stop ' + event.afterStop;
+      els.when.textContent = whenClock.text + ' · stop ' + goal;
       var leg = event.index === 3 ? event.stopsToNext + ' to finish' : event.stopsToNext + ' to next';
       var prefix = target.now < plan.firstStopMinutes ? 'Stop 1 ~' + BP.formatClock(plan.firstStopMinutes).text + ' · ' : '';
       els.meta.textContent = prefix + event.stopsLeft + ' left after · ' + leg;
@@ -312,6 +360,17 @@
     return Boolean(state.loadedAt) && localDay(new Date(state.loadedAt)) === localDay(new Date());
   }
 
+  /* v21: shift end + scheduled breaks as timestamps today, for the ahead/behind count */
+  function scheduleFor(plan) {
+    if (!plan) return null;
+    var mid = new Date(); mid.setHours(0, 0, 0, 0);
+    var t0 = mid.getTime();
+    return {
+      endMs: t0 + plan.endMinutes * 60000,
+      breaks: plan.breaks.map(function (b) { return { start: t0 + b.atMinutes * 60000, min: b.kindMin }; })
+    };
+  }
+
   function renderTracking(plan) {
     var startSet = Boolean(plan);
     var loaded = startSet && loadedToday();
@@ -325,7 +384,8 @@
       RouteMap.setShift({
         startSet: startSet, loadedAt: loaded ? state.loadedAt : null,
         done: state.currentStop == null ? 0 : state.currentStop,
-        packages: state.packages, totalStops: state.stops
+        packages: state.packages, totalStops: state.stops,
+        sched: scheduleFor(plan)
       });
     }
   }
@@ -396,7 +456,8 @@
         li.appendChild(el);
       }
       line('break-time', clock.compact + ' ' + clock.suffix.toLowerCase().charAt(0) + 'm');
-      line('break-stop', 'Stop ' + item.afterStop);
+      var ps = projectedBreakStops(plan, target);
+      line('break-stop', 'Stop ' + (ps ? ps[item.index - 1] : item.afterStop));
       els.breaks.appendChild(li);
     });
 

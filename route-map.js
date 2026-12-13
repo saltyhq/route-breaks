@@ -58,6 +58,8 @@
   }
 
   function today() {
+    /* Before init the store isn't loaded (all = {}); a day rollover here would save {} over today's route. */
+    if (!inited) return day || RL.emptyDay(RL.dayKey(Date.now()));
     var k = RL.dayKey(Date.now());
     if (k !== dayKeyNow) {
       all[dayKeyNow] = day;
@@ -79,7 +81,8 @@
       startSet: Boolean(s.startSet), loadedAt: typeof s.loadedAt === 'number' ? s.loadedAt : null,
       done: Number.isInteger(s.done) ? s.done : 0,
       packages: Number.isInteger(s.packages) ? s.packages : null,
-      totalStops: Number.isInteger(s.totalStops) ? s.totalStops : null
+      totalStops: Number.isInteger(s.totalStops) ? s.totalStops : null,
+      sched: s.sched || shift.sched || null
     };
     if (!inited) return;
     var d = today();
@@ -222,8 +225,18 @@
     var st = pillState();
     var hint = countHint(st);
     var text = hint && st.gps === 'ok' && !st.atStop ? 'Check count?' : RL.pillText(st);
+    var paceTone = '';
+    /* v21: ahead / behind the on-track count, inside the same pill */
+    if (text !== 'Check count?' && st.loaded && st.gps === 'ok' && shift.sched) {
+      var ot = RL.onTrack({ loadedAt: shift.loadedAt, endMs: shift.sched.endMs, stops: shift.totalStops, done: shift.done,
+        breaks: shift.sched.breaks, parks: today().parks }, Date.now());
+      if (ot) {
+        text = st.atStop ? ot.label + ' · At stop ' + RL.formatClockDwell(st.dwellSec || 0) : ot.label;
+        paceTone = Math.abs(ot.delta) <= 2 ? 'onpace' : ot.delta > 0 ? 'ahead' : 'behind';
+      }
+    }
     if (els.pill.textContent !== text) els.pill.textContent = text;
-    var tone = !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : text === 'Check count?' ? 'check' : 'auto';
+    var tone = paceTone ? paceTone : !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : text === 'Check count?' ? 'check' : 'auto';
     els.pill.setAttribute('data-tone', tone);
     /* the −/+ under Done shows only while he's stopped (or GPS can't tell) */
     var app = document.querySelector('.app');
@@ -731,6 +744,19 @@
     feed: feed,
     correct: correct,
     catchUp: catchUp,
+    /* v21: what the main screen needs to project break stops: pace, and when today's breaks/lunch happened */
+    paceInfo: function () {
+      /* never touch storage before init has loaded it (a pre-init save would overwrite today's route) */
+      if (!inited) return { pace: 25, loaded: false, breaks: [] };
+      var d = today();
+      var now = Date.now();
+      return {
+        pace: RL.currentPace(d, now),
+        loaded: Boolean(d.loadedAt),
+        breaks: (d.parks || []).filter(function (p) { return p.kind === 'break' || p.kind === 'lunch'; })
+          .map(function (p) { return { kind: p.kind, arr: p.arr, done: RL.doneAt(d, p.arr) }; })
+      };
+    },
     expected: function () { var d = today(); var p = RL.learnPace(d, Date.now()); return { pace: p.pace, expected: RL.expectedDone(d, Date.now(), p), weight: p.weight }; },
     render: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; render(); },
     refresh: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; queueRender(); },
