@@ -9,8 +9,11 @@
   var THEME_COLOR = { day: '#232F3E', night: '#131921' };
   var DEFAULT_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSfuyvLVkfWOyldXTMMmZfLTITOBORbB9-82zgh_UzHJ4XAJ2Q/viewform';
   var STORAGE_KEY = 'route-breaks.v1';
+  var HISTORY_KEY = 'route-breaks.history';
+  var RS = globalThis.RouteStats;
 
   var state = load();
+  var shifts = loadShifts();
   var lastSource = 'split';
   var wakeSentinel = null;
 
@@ -52,7 +55,15 @@
     resetForm: document.getElementById('reset-form'),
     clearDay: document.getElementById('clear-day'),
     wake: document.getElementById('wake'),
-    wakeStatus: document.getElementById('wake-status')
+    wakeStatus: document.getElementById('wake-status'),
+    left: document.getElementById('left-stop'),
+    leftSub: document.getElementById('left-sub'),
+    packages: document.getElementById('packages'),
+    statsPanel: document.getElementById('stats-panel'),
+    histSummary: document.getElementById('hist-summary'),
+    histChart: document.getElementById('hist-chart'),
+    histLegend: document.getElementById('hist-legend'),
+    histList: document.getElementById('hist-list')
   };
 
   applyQuery();
@@ -60,7 +71,14 @@
   renderAll();
   bind();
   applyTheme();
-  els.settings.open = !getPlan();
+  els.settings.open = !getPlan() || globalThis.RouteExtras.panel('settings', false);
+  els.settings.setAttribute('aria-expanded', els.settings.open ? 'true' : 'false');
+  els.settings.addEventListener('toggle', function () {
+    els.settings.setAttribute('aria-expanded', els.settings.open ? 'true' : 'false');
+  });
+  els.settings.querySelector('summary').addEventListener('click', function () {
+    window.setTimeout(function () { globalThis.RouteExtras.setPanel('settings', els.settings.open); }, 0);
+  });
   startExtras();
   armClock();
   registerSw();
@@ -76,7 +94,9 @@
       wake: false,
       sound: false,
       theme: 'auto',
-      currentStop: null
+      currentStop: null,
+      packages: null,
+      day: null
     };
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -98,6 +118,8 @@
       base.sound = Boolean(data.sound);
       if (data.theme === 'day' || data.theme === 'night' || data.theme === 'auto') base.theme = data.theme;
       if (Number.isInteger(data.currentStop) && data.currentStop >= 0) base.currentStop = data.currentStop;
+      if (Number.isInteger(data.packages) && data.packages >= 0 && data.packages <= 99999) base.packages = data.packages;
+      if (typeof data.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.day)) base.day = data.day;
     } catch (err) {
       return base;
     }
@@ -116,7 +138,9 @@
         wake: state.wake,
         sound: state.sound,
         theme: state.theme,
-        currentStop: state.currentStop
+        currentStop: state.currentStop,
+        packages: state.packages,
+        day: state.day
       }));
     } catch (err) {
       /* Storage can be blocked in private mode. The plan still works for this visit. */
@@ -132,6 +156,9 @@
         state.startMinutes = parsed.startMinutes;
         if (params.get('stop') && /^\d+$/.test(params.get('stop'))) {
           state.currentStop = Number(params.get('stop'));
+        }
+        if (params.get('packages') && /^\d{1,5}$/.test(params.get('packages'))) {
+          state.packages = Number(params.get('packages'));
         }
         persist();
       }
@@ -190,6 +217,7 @@
       els.start.value = BP.formatTimeInput(state.startMinutes);
       els.combo.value = state.stops + ' ' + BP.formatClock(state.startMinutes).text;
     }
+    els.packages.value = state.packages == null ? '' : String(state.packages);
     if (document.activeElement !== els.currentStop) {
       els.currentStop.value = state.currentStop == null ? '' : String(state.currentStop);
     }
@@ -203,6 +231,7 @@
     renderWakeStatus();
     renderNet();
     updateExtras();
+    renderHistory();
   }
 
   function renderSegs() {
@@ -261,6 +290,8 @@
     els.toGo.textContent = String(Math.max(0, goal - done));
     els.toGoSub.textContent = event.kind === 'end' || target.phase === 'done' ? 'to finish' : 'to stop ' + goal;
     els.doneSub.textContent = 'of ' + plan.stops;
+    els.leftSub.textContent = 'on route';
+    if (document.activeElement !== els.left) els.left.value = String(Math.max(0, plan.stops - done));
     els.stats.hidden = false;
     els.stepper.hidden = false;
     if (document.activeElement !== els.currentStop) {
@@ -421,10 +452,23 @@
       showError('Use 200 and 730, or 200 7:30.');
       return;
     }
+    var pkRaw = els.packages.value.trim();
+    if (pkRaw && !/^\d{1,5}$/.test(pkRaw)) {
+      showError('Packages: use a whole number, or leave it empty.');
+      return;
+    }
     state.stops = parsed.stops;
     state.startMinutes = parsed.startMinutes;
+    state.packages = pkRaw ? Number(pkRaw) : null;
+    var today = localDay(new Date());
+    if (state.day && state.day !== today) {
+      /* Yesterday's route was never reset: this Set starts today's shift. */
+      state.currentStop = null;
+      state.day = today;
+    }
     if (state.currentStop != null && state.currentStop > state.stops) state.currentStop = state.stops;
     persist();
+    logToday();
     lastSource = 'split';
     fillFormFromState();
     showError('');
@@ -442,6 +486,7 @@
     if (next > plan.stops) next = plan.stops;
     state.currentStop = next;
     persist();
+    logToday();
     renderNow();
   }
 
@@ -481,7 +526,127 @@
       return;
     }
     persist();
+    logToday();
     renderNow();
+  }
+
+  /* Typing how many are left sets done = total - left. */
+  function commitLeft() {
+    var plan = getPlan();
+    var raw = els.left.value.trim();
+    if (plan && /^\d+$/.test(raw)) {
+      var n = Math.min(Number(raw), plan.stops);
+      state.currentStop = plan.stops - n;
+      persist();
+      logToday();
+    }
+    renderNow();
+  }
+
+  /* ---------- shift history (kept on this phone; Reset never clears it) ---------- */
+
+  function loadShifts() {
+    try { return RS.sanitize(JSON.parse(localStorage.getItem(HISTORY_KEY))); } catch (err) { return []; }
+  }
+
+  function saveShifts() {
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(shifts)); } catch (err) { /* private mode */ }
+  }
+
+  /* Called whenever Stops, Packages or Done changes. */
+  function logToday() {
+    if (state.stops == null) return;
+    if (!state.day) {
+      state.day = localDay(new Date());
+      persist();
+    }
+    shifts = RS.upsert(shifts, {
+      date: state.day,
+      stops: state.stops,
+      packages: state.packages,
+      done: state.currentStop == null ? 0 : state.currentStop,
+      startMinutes: state.startMinutes,
+      shiftMinutes: Math.round(state.shiftHours * 60)
+    });
+    saveShifts();
+    renderHistory();
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function renderHistory() {
+    if (!els.statsPanel.open) return;
+    var sum = RS.summarize(shifts);
+    var cells = [['Shifts', sum.shifts], ['Avg stops', sum.avgStops], ['Avg pkgs', sum.avgPackages], ['Pkgs / stop', sum.packagesPerStop]];
+    els.histSummary.replaceChildren();
+    cells.forEach(function (c) {
+      var box = el('div', 'sum');
+      box.appendChild(el('span', 'sum-num', c[1] == null ? '—' : String(c[1])));
+      box.appendChild(el('span', 'sum-label', c[0]));
+      els.histSummary.appendChild(box);
+    });
+    els.histLegend.hidden = !shifts.length;
+    if (!shifts.length) {
+      els.histChart.replaceChildren(el('p', 'hist-empty', 'No shifts yet. Add Stops and Packages in Route & settings.'));
+    } else {
+      els.histChart.innerHTML = RS.chartSvg(RS.chartModel(shifts, 21));
+    }
+    els.histList.replaceChildren();
+    shifts.slice(-5).reverse().forEach(function (e) {
+      var li = el('li', 'hist-row');
+      li.appendChild(el('span', 'h-date', RS.shortDate(e.date)));
+      li.appendChild(el('span', 'h-nums', e.stops + ' stops' + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs')));
+      var edit = el('button', 'h-btn', 'Edit');
+      edit.type = 'button';
+      edit.setAttribute('data-act', 'edit');
+      edit.setAttribute('data-date', e.date);
+      edit.setAttribute('aria-label', 'Edit ' + RS.shortDate(e.date));
+      var del = el('button', 'h-btn h-del', '✕');
+      del.type = 'button';
+      del.setAttribute('data-act', 'remove');
+      del.setAttribute('data-date', e.date);
+      del.setAttribute('aria-label', 'Remove ' + RS.shortDate(e.date));
+      li.appendChild(edit);
+      li.appendChild(del);
+      els.histList.appendChild(li);
+    });
+  }
+
+  function editShift(date) {
+    var e = shifts.filter(function (x) { return x.date === date; })[0];
+    if (!e) return;
+    var raw = window.prompt('Stops and packages for ' + RS.shortDate(date) + ' (example: 187 342)', e.stops + (e.packages == null ? '' : ' ' + e.packages));
+    if (raw == null) return;
+    var m = /^\s*(\d{1,4})(?:[\s,]+(\d{1,5}))?\s*$/.exec(raw);
+    if (!m || Number(m[1]) < 1) {
+      window.alert('Use two numbers, like 187 342.');
+      return;
+    }
+    var stops = Number(m[1]);
+    var pk = m[2] == null ? null : Number(m[2]);
+    shifts = RS.upsert(shifts, { date: date, stops: stops, packages: pk, done: Math.min(e.done, stops), startMinutes: e.startMinutes, shiftMinutes: e.shiftMinutes });
+    saveShifts();
+    if (state.day === date && state.stops != null) {
+      state.stops = stops;
+      state.packages = pk;
+      if (state.currentStop != null && state.currentStop > stops) state.currentStop = stops;
+      persist();
+      fillFormFromState();
+      renderAll();
+    }
+    renderHistory();
+  }
+
+  function removeShift(date) {
+    if (!window.confirm('Remove ' + RS.shortDate(date) + ' from your history?')) return;
+    shifts = RS.remove(shifts, date);
+    saveShifts();
+    renderHistory();
   }
 
   function acquireWake() {
@@ -578,11 +743,14 @@
       renderMileage();
     });
     els.clearDay.addEventListener('click', function () {
-      if (!window.confirm('Clear today\'s stops and breaks?')) return;
+      if (!window.confirm('Reset today\'s stops and breaks? Your Stats history is kept.')) return;
+      logToday();
       state.stops = null;
       state.startMinutes = null;
       state.currentStop = null;
-      ['stops', 'start', 'combo'].forEach(function (id) {
+      state.packages = null;
+      state.day = null;
+      ['stops', 'start', 'combo', 'packages'].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.value = '';
       });
@@ -623,6 +791,32 @@
         event.preventDefault();
         els.currentStop.blur();
       }
+    });
+    els.left.addEventListener('change', commitLeft);
+    els.left.addEventListener('blur', commitLeft);
+    els.left.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        els.left.blur();
+      }
+    });
+    [els.currentStop, els.left].forEach(function (input) {
+      input.addEventListener('focus', function () { window.setTimeout(function () { input.select(); }, 0); });
+    });
+    els.statsPanel.open = globalThis.RouteExtras.panel('stats', false);
+    els.statsPanel.setAttribute('aria-expanded', els.statsPanel.open ? 'true' : 'false');
+    els.statsPanel.addEventListener('toggle', function () {
+      els.statsPanel.setAttribute('aria-expanded', els.statsPanel.open ? 'true' : 'false');
+      renderHistory();
+    });
+    els.statsPanel.querySelector('summary').addEventListener('click', function () {
+      window.setTimeout(function () { globalThis.RouteExtras.setPanel('stats', els.statsPanel.open); }, 0);
+    });
+    els.histList.addEventListener('click', function (event) {
+      var btn = event.target.closest('button[data-act]');
+      if (!btn) return;
+      if (btn.getAttribute('data-act') === 'edit') editShift(btn.getAttribute('data-date'));
+      else removeShift(btn.getAttribute('data-date'));
     });
     bindStepper(els.dec, -1);
     bindStepper(els.inc, 1);

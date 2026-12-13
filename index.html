@@ -27,12 +27,14 @@
       <time id="clock" class="clock">--:--</time>
     </header>
 
+    <div class="cols">
+    <div class="col-main">
     <section id="now" class="now tone-green" aria-labelledby="now-kicker">
       <p id="now-kicker" class="kicker">Next break</p>
       <p id="now-count" class="count">—</p>
       <p id="now-unit" class="unit"></p>
       <p id="now-when" class="when">Set stops + start below</p>
-      <p id="now-meta" class="meta"></p>
+      <p id="now-meta" class="meta" hidden></p>
       <div id="stats" class="stats" hidden>
         <div class="stat">
           <span class="stat-label">To go</span>
@@ -40,26 +42,33 @@
           <span id="to-go-sub" class="stat-sub"></span>
         </div>
         <label class="stat">
+          <span class="stat-label">Left</span>
+          <input id="left-stop" class="stat-num" inputmode="numeric" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Stops left on the route" placeholder="0">
+          <span id="left-sub" class="stat-sub"></span>
+        </label>
+        <label class="stat">
           <span class="stat-label">Done</span>
           <input id="current-stop" class="stat-num" inputmode="numeric" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Stops completed" placeholder="0">
           <span id="done-sub" class="stat-sub"></span>
         </label>
       </div>
-      <div id="stepper" class="stepper" hidden>
-        <button type="button" id="stop-dec" class="step" aria-label="One stop back">−</button>
-        <button type="button" id="stop-inc" class="step" aria-label="One stop done">+</button>
-      </div>
       <p id="pace" class="pace" hidden></p>
+      <div id="stepper" class="stepper" hidden>
+        <button type="button" id="stop-dec" class="step step-dec" aria-label="One stop back">−</button>
+        <button type="button" id="stop-inc" class="step step-inc" aria-label="One stop done">+</button>
+      </div>
     </section>
 
     <section id="plan" class="plan" hidden>
       <ol id="breaks" class="breaks"></ol>
       <p id="end-row" class="end-row"></p>
     </section>
+    </div>
 
+    <div class="col-side">
     <section id="nearby" class="nearby" aria-label="Nearby food, gas, and grocery">
       <div class="near-top">
-        <button type="button" id="nearby-btn" class="near-toggle" aria-expanded="false">
+        <button type="button" id="nearby-btn" class="near-toggle" aria-expanded="false" aria-controls="near-body">
           <span id="near-head" class="near-head">Nearby</span>
           <span id="near-sub" class="near-sub">Food · gas · grocery</span>
           <span class="chev" aria-hidden="true">›</span>
@@ -68,8 +77,7 @@
       </div>
       <div id="near-body" class="near-body" hidden>
         <div id="near-tabs" class="tabs" role="tablist">
-          <button type="button" role="tab" data-cat="deli" class="tab is-active">Deli</button>
-          <button type="button" role="tab" data-cat="pizza" class="tab">Pizza</button>
+          <button type="button" role="tab" data-cat="food" class="tab is-active">Food</button>
           <button type="button" role="tab" data-cat="gas" class="tab">Gas</button>
           <button type="button" role="tab" data-cat="grocery" class="tab">Grocery</button>
         </div>
@@ -78,7 +86,17 @@
       </div>
     </section>
 
-    <section class="radar" aria-label="Rain radar, last 30 minutes">
+    <section id="radar-panel" class="radar is-open" aria-label="Rain radar">
+      <button type="button" id="radar-btn" class="radar-head" aria-expanded="true" aria-controls="radar-body">
+        <span class="panel-title">Radar</span>
+        <span id="rain" class="rain" role="group" aria-label="Rain now, in 15 minutes, in 30 minutes">
+          <span class="rc rl-none"><b>Now</b><span>—</span></span>
+          <span class="rc rl-none"><b>+15</b><span>—</span></span>
+          <span class="rc rl-none"><b>+30</b><span>—</span></span>
+        </span>
+        <span class="chev" aria-hidden="true">›</span>
+      </button>
+      <div id="radar-body" class="radar-body">
       <div id="map" class="map">
         <div id="map-stage" class="stage"></div>
         <span class="me" aria-hidden="true"></span>
@@ -93,19 +111,19 @@
           <button type="button" data-mode="windy" aria-pressed="false">Windy</button>
         </div>
       </div>
-      <div id="rain" class="rain">
-        <div class="rc rl-none"><b>Now</b><span>—</span></div>
-        <div class="rc rl-none"><b>+15</b><span>—</span></div>
-        <div class="rc rl-none"><b>+30</b><span>—</span></div>
       </div>
     </section>
 
+    <div class="more">
     <details class="settings" id="settings">
       <summary>Route &amp; settings</summary>
       <form id="route-form" class="route-form" autocomplete="off">
         <div class="split">
           <label class="field">Stops
             <input id="stops" inputmode="numeric" enterkeyhint="next" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="200" maxlength="4">
+          </label>
+          <label class="field">Packages
+            <input id="packages" inputmode="numeric" enterkeyhint="next" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="optional" maxlength="5">
           </label>
           <label class="field">Start
             <input id="start" inputmode="numeric" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="730" maxlength="8">
@@ -146,15 +164,29 @@
       <p id="wake-status" class="wake-status"></p>
     </details>
 
+    <details class="settings stats-panel" id="stats-panel">
+      <summary>Stats</summary>
+      <div class="hist">
+        <div id="hist-summary" class="sum-grid"></div>
+        <div id="hist-chart" class="chart"></div>
+        <p id="hist-legend" class="legend"><span><i class="sw s1"></i>Stops</span><span><i class="sw s2"></i>Packages</span></p>
+        <ul id="hist-list" class="hist-list"></ul>
+      </div>
+    </details>
+    </div>
+
     <footer class="dock">
       <button type="button" id="clear-day" class="btn clear-day">Reset</button>
       <a id="mileage" class="btn mileage" target="_blank" rel="noopener noreferrer"><svg class="van" viewBox="0 0 60 40" aria-hidden="true" focusable="false"><path d="M3 6h33v22H3z" fill="#F7F9FB"/><path d="M36 12h11l8 9v7H36z" fill="#F7F9FB"/><path d="M39 15h7l5 6h-12z" fill="#38BDF8"/><path d="M7 22c5 5 17 5 22 0" fill="none" stroke="#0284C7" stroke-width="2.6" stroke-linecap="round"/><path d="M26 20.2 31 21.2 27.4 25.2Z" fill="#0284C7"/><circle cx="13" cy="31" r="5" fill="#131921"/><circle cx="13" cy="31" r="2" fill="#8A99A8"/><circle cx="46" cy="31" r="5" fill="#131921"/><circle cx="46" cy="31" r="2" fill="#8A99A8"/></svg><span>Van Mileage Form</span></a>
     </footer>
+    </div>
+    </div>
   </main>
   <noscript><p class="noscript">Turn on JavaScript. Breaks runs on this page with no account.</p></noscript>
   <script src="./break-plan.js"></script>
   <script src="./geo.js"></script>
   <script src="./extras.js"></script>
+  <script src="./stats.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

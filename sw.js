@@ -1,5 +1,5 @@
 /* Bump CACHE when any cached file changes so installed phones pick up the new copy. */
-var CACHE = 'route-breaks-v11';
+var CACHE = 'route-breaks-v12';
 
 var ASSETS = [
   './index.html',
@@ -8,6 +8,7 @@ var ASSETS = [
   './break-plan.js',
   './geo.js',
   './extras.js',
+  './stats.js',
   './manifest.webmanifest',
   './apple-touch-icon.png',
   './icon-192.png',

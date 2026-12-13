@@ -138,11 +138,13 @@ button:disabled { cursor: default; }
   flex-direction: column;
   gap: 6px;
   background: var(--bg);
+  --pad-l: calc(12px + var(--safe-left));
+  --pad-r: calc(12px + var(--safe-right));
   padding:
     calc(6px + var(--safe-top))
-    calc(12px + var(--safe-right))
+    var(--pad-r)
     calc(10px + var(--safe-bottom))
-    calc(12px + var(--safe-left));
+    var(--pad-l);
 }
 
 /* heavy rain banner, always the first thing on screen */
@@ -177,14 +179,14 @@ button:disabled { cursor: default; }
   min-height: 40px;
   margin:
     calc(-6px - var(--safe-top))
-    calc(-12px - var(--safe-right))
+    calc(-1 * var(--pad-r))
     0
-    calc(-12px - var(--safe-left));
+    calc(-1 * var(--pad-l));
   padding:
     calc(4px + var(--safe-top))
-    calc(12px + var(--safe-right))
+    var(--pad-r)
     4px
-    calc(12px + var(--safe-left));
+    var(--pad-l);
   background: var(--header-bg);
   color: var(--header-text);
   border-bottom: 3px solid var(--header-edge);
@@ -879,3 +881,231 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 }
 
 .radar-mode button.is-on { background: var(--prime); color: var(--on-prime); }
+
+/* ============ v12: eyes-off controls, collapsible panels, landscape ============ */
+
+/* Portrait: the two column wrappers vanish so everything flows in one column. */
+.cols, .col-main, .col-side { display: contents; }
+
+/* Hero: only what matters at a glance. The one-line caption under the time is dropped. */
+.meta { display: none; }
+.now { padding-bottom: 12px; }
+.pace { margin: 10px 0 0; font-size: 16px; }
+
+/* + and − : big, far from everything else, + is the unmistakable thumb target. */
+.stepper {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.step {
+  height: 80px;
+  border: 0;
+  border-radius: 22px;
+  font-size: 46px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--btn);
+  color: var(--text);
+  transition: transform 0.06s ease, filter 0.06s ease, background 0.06s ease;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.step-inc { background: var(--fill); color: var(--on-fill); font-size: 56px; font-weight: 500; }
+.step:active { transform: scale(0.95); filter: brightness(1.18); }
+.step-dec:active { background: var(--btn); color: var(--text); }
+.step-inc:active { background: var(--fill-press); color: var(--on-fill); }
+
+/* Breathing room between the counter and everything tappable below it. */
+.plan { margin-top: 12px; }
+.nearby { margin-top: 18px; }
+
+/* Collapsible panels share one big, easy target. */
+.nearby, .radar, .settings {
+  background: var(--card);
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.near-toggle, .radar-head, .settings summary { min-height: 54px; }
+
+.radar-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.panel-title { font-size: 17px; font-weight: 850; letter-spacing: -0.02em; }
+.radar-head .chev { margin-left: 0; color: var(--accent); flex: none; }
+.radar.is-open .chev { transform: rotate(-90deg); }
+.settings[open] summary::after { transform: rotate(-90deg); }
+.settings summary { padding: 0; font-size: 17px; font-weight: 850; letter-spacing: -0.02em; }
+.settings summary::after { margin-left: auto; }
+
+/* Rain strip lives in the Radar header so it shows even when the map is collapsed. */
+.rain { display: flex; flex: 1; justify-content: flex-end; gap: 4px; min-width: 0; }
+.rc {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 4px 7px;
+  border-left: 0;
+  border-radius: 9px;
+  font-size: 14px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.rc b { font-size: 11px; }
+.radar-body { padding-bottom: 0; }
+.radar-bar { padding: 6px 10px 8px; }
+
+.near-updated { margin: 4px 4px 2px; font-size: 12px; font-weight: 700; color: var(--faint); text-align: right; }
+.near-list { max-height: none; }
+.place-dist { font-variant-numeric: tabular-nums; }
+
+/* Portrait dock: Reset above Van Mileage Form, pinned to the bottom, well below the counter. */
+.dock { margin-top: auto; padding-top: 14px; }
+
+/* ---------- landscape (phone on a dash mount): two intentional columns ---------- */
+@media (orientation: landscape) and (min-width: 640px) {
+  .app {
+    --pad-l: max(12px, var(--safe-left));
+    --pad-r: max(12px, var(--safe-right));
+    max-width: 100%;
+    gap: 6px;
+    padding: 0 var(--pad-r) 8px var(--pad-l);
+  }
+
+  .top { margin: 0 calc(-1 * var(--pad-r)) 0 calc(-1 * var(--pad-l)); padding: 4px var(--pad-r) 4px var(--pad-l); min-height: 38px; }
+
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+    gap: 14px;
+    align-items: start;
+    flex: 1;
+  }
+
+  .col-main, .col-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+  /* left: countdown, isolated − / +, break strip */
+  .now { padding: 6px 12px 10px 14px; border-radius: 18px; }
+  .kicker { font-size: 12px; }
+  .count { font-size: 76px; }
+  .count.is-wide { font-size: 60px; }
+  .unit { font-size: 12px; margin-top: 0; }
+  .when { font-size: 19px; margin-top: 2px; }
+  .stats { margin-top: 6px; gap: 8px; }
+  .stat { padding: 5px 12px 6px; }
+  .stat-num { height: 38px; font-size: 38px; line-height: 38px; }
+  .stat-sub { font-size: 12px; margin-top: 2px; }
+  .pace { margin-top: 6px; font-size: 14px; }
+  .stepper { margin-top: 8px; gap: 14px; }
+  .step { height: 62px; font-size: 38px; border-radius: 18px; }
+  .step-inc { font-size: 46px; }
+  .plan { margin-top: 0; }
+  .breaks { gap: 8px; }
+  .break { padding: 5px 4px 6px; }
+  .break-time { font-size: 17px; }
+  .break-stop { font-size: 14px; }
+  .end-row { margin-top: 4px; }
+
+  /* right: collapsible panels, then Reset / Van Mileage Form far from + / − */
+  .nearby { margin-top: 0; }
+  .near-list { max-height: 168px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .map { height: 118px; }
+  .map.is-windy { height: 160px; }
+  .settings { margin-bottom: 0; }
+
+  .dock {
+    position: static;
+    margin: 4px 0 0;
+    padding: 0;
+    flex-direction: row;
+    gap: 10px;
+    background: none;
+  }
+  .dock .btn { flex: 1; min-height: 52px; }
+  .clear-day { min-height: 52px; }
+}
+
+@media (orientation: landscape) and (min-width: 640px) and (max-height: 400px) {
+  .count { font-size: 64px; }
+  .step { height: 54px; }
+  .map { height: 100px; }
+}
+
+/* ============ Left / Done tracking, Packages field, Stats panel ============ */
+
+.stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.stat { padding: 6px 10px 7px; }
+.stat-num { font-size: 42px; height: 44px; line-height: 44px; }
+.stat-sub { font-size: 13px; }
+input.stat-num:focus { outline: 2px solid var(--prime); outline-offset: 2px; border-radius: 6px; }
+
+.split { grid-template-columns: 1fr 1fr 1fr; }
+.split .set-btn { grid-column: 1 / -1; height: 48px; }
+.field input::placeholder { color: var(--faint); font-size: 15px; font-weight: 600; }
+
+.stats-panel summary { min-height: 54px; }
+.hist { padding: 0 0 12px; }
+
+.sum-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.sum { display: flex; flex-direction: column; align-items: flex-start; padding: 7px 8px; border-radius: 12px; background: var(--card2); line-height: 1.1; }
+.sum-num { font-size: 22px; font-weight: 850; letter-spacing: -0.03em; color: var(--text); }
+.sum-label { margin-top: 3px; font-size: 11px; font-weight: 750; color: var(--muted); }
+
+.chart { border-radius: 12px; background: var(--card2); padding: 8px 6px 4px; }
+.chart-svg { display: block; width: 100%; height: auto; }
+.chart-svg .grid { stroke: var(--line); stroke-width: 1; }
+.chart-svg text { fill: var(--muted); font-size: 10px; font-weight: 700; font-family: inherit; }
+.chart-svg .bar-stops { fill: var(--prime); }
+.chart-svg .bar-pkgs { fill: var(--r-mod); }
+.hist-empty { margin: 8px 6px; font-size: 14px; font-weight: 700; color: var(--muted); }
+
+.legend { display: flex; gap: 16px; margin: 8px 4px 6px; font-size: 13px; font-weight: 750; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
+.sw.s1 { background: var(--prime); }
+.sw.s2 { background: var(--r-mod); }
+
+.hist-list { list-style: none; margin: 0; padding: 0; }
+.hist-row { display: flex; align-items: center; gap: 8px; min-height: 44px; border-top: 1px solid var(--line); font-size: 15px; font-weight: 750; }
+.h-date { flex: none; width: 46px; color: var(--muted); }
+.h-nums { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.h-btn { flex: none; height: 36px; min-width: 52px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--btn); color: var(--text); font-size: 14px; font-weight: 800; }
+.h-btn.h-del { min-width: 40px; color: var(--red); }
+.h-btn:active { filter: brightness(1.2); }
+
+@media (orientation: landscape) and (min-width: 640px) {
+  .stat { padding: 4px 10px 5px; }
+  .stat-num { font-size: 34px; height: 34px; line-height: 34px; margin: 1px 0 0; }
+  .stat-sub { font-size: 11px; margin-top: 1px; }
+  .stat-label { font-size: 10px; }
+  .sum-num { font-size: 20px; }
+}
+
+/* ============ landscape fit: everything on the right column in one 440px screen ============ */
+.more { display: contents; }
+.near-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (orientation: landscape) and (min-width: 640px) {
+  .more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .more > details { margin: 0; }
+  .more > details[open] { grid-column: 1 / -1; }
+  .near-toggle, .radar-head, .settings summary, .stats-panel summary { min-height: 46px; }
+  .map { height: 112px; }
+  .map.is-windy { height: 140px; }
+  .near-list { max-height: 118px; }
+  .col-side:has(> .nearby.is-open) .radar-body { display: none; }
+  .dock .btn, .clear-day { min-height: 48px; }
+}

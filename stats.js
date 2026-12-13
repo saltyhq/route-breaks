@@ -1,0 +1,173 @@
+/* global module, globalThis */
+/*
+ * Shift history: log, summary numbers, and an offline inline-SVG bar chart (no libraries).
+ * Pure functions, no DOM. Browser global: RouteStats. Node: require('./stats.js').
+ * An entry is { date: 'YYYY-MM-DD', stops, packages (or null), done, startMinutes, shiftMinutes }.
+ */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.RouteStats = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  var MAX_ENTRIES = 120;
+  var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function isCount(n, max) {
+    return typeof n === 'number' && isFinite(n) && Math.floor(n) === n && n >= 0 && n <= (max || 99999);
+  }
+
+  function cleanEntry(e) {
+    if (!e || typeof e !== 'object' || !DATE_RE.test(String(e.date))) return null;
+    if (!isCount(e.stops) || e.stops < 1) return null;
+    return {
+      date: e.date,
+      stops: e.stops,
+      packages: isCount(e.packages) ? e.packages : null,
+      done: isCount(e.done) ? Math.min(e.done, e.stops) : 0,
+      startMinutes: isCount(e.startMinutes, 1439) ? e.startMinutes : null,
+      shiftMinutes: isCount(e.shiftMinutes, 1440) ? e.shiftMinutes : null
+    };
+  }
+
+  function sortByDate(list) {
+    return list.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  }
+
+  /* Anything unreadable in storage is dropped, the rest is kept. */
+  function sanitize(list) {
+    if (!Array.isArray(list)) return [];
+    var byDate = {};
+    list.forEach(function (e) {
+      var c = cleanEntry(e);
+      if (c) byDate[c.date] = c;
+    });
+    var out = sortByDate(Object.keys(byDate).map(function (d) { return byDate[d]; }));
+    return out.slice(-MAX_ENTRIES);
+  }
+
+  /* Adds the entry, or replaces the one for the same date. Returns a new list. */
+  function upsert(history, entry) {
+    var c = cleanEntry(entry);
+    var list = sanitize(history);
+    if (!c) return list;
+    var i;
+    for (i = 0; i < list.length; i += 1) {
+      if (list[i].date === c.date) {
+        list[i] = c;
+        return list;
+      }
+    }
+    list.push(c);
+    return sortByDate(list).slice(-MAX_ENTRIES);
+  }
+
+  function remove(history, date) {
+    return sanitize(history).filter(function (e) { return e.date !== date; });
+  }
+
+  function sum(list, key) {
+    return list.reduce(function (t, e) { return t + e[key]; }, 0);
+  }
+
+  function summarize(history) {
+    var list = sanitize(history);
+    var withPk = list.filter(function (e) { return e.packages != null; });
+    var pkTotal = sum(withPk, 'packages');
+    var pkStops = sum(withPk, 'stops');
+    return {
+      shifts: list.length,
+      avgStops: list.length ? Math.round(sum(list, 'stops') / list.length) : null,
+      avgPackages: withPk.length ? Math.round(pkTotal / withPk.length) : null,
+      packagesPerStop: pkStops ? Math.round((pkTotal / pkStops) * 10) / 10 : null
+    };
+  }
+
+  function shortDate(date) {
+    var m = DATE_RE.test(String(date)) ? String(date).split('-') : null;
+    return m ? Number(m[1]) + '/' + Number(m[2]) : '';
+  }
+
+  /* Round the top of the axis up to 1, 2, 2.5, 5 or 10 times a power of ten. */
+  function niceMax(v) {
+    if (!(v > 0)) return 10;
+    var pow = Math.pow(10, Math.floor(Math.log(v) / Math.LN10));
+    var steps = [1, 2, 2.5, 5, 10];
+    for (var i = 0; i < steps.length; i += 1) {
+      if (v <= steps[i] * pow) return steps[i] * pow;
+    }
+    return 10 * pow;
+  }
+
+  /* Bars for the last n shifts: stops and packages side by side, one shared axis. */
+  function chartModel(history, n, w, h) {
+    var list = sanitize(history).slice(-(n || 14));
+    var W = w || 320;
+    var H = h || 150;
+    var pad = { l: 30, r: 6, t: 8, b: 22 };
+    var plotW = W - pad.l - pad.r;
+    var plotH = H - pad.t - pad.b;
+    var top = 0;
+    list.forEach(function (e) { top = Math.max(top, e.stops, e.packages || 0); });
+    var max = niceMax(top);
+    var slot = list.length ? plotW / list.length : plotW;
+    var barW = Math.max(2, Math.min(16, slot * 0.38));
+    function bar(cx, value, side) {
+      if (value == null) return null;
+      var bh = value > 0 ? Math.max(1.5, (value / max) * plotH) : 0;
+      return {
+        x: round(side < 0 ? cx - barW - 0.5 : cx + 0.5),
+        y: round(pad.t + plotH - bh),
+        w: round(barW),
+        h: round(bh),
+        value: value
+      };
+    }
+    var groups = list.map(function (e, i) {
+      var cx = pad.l + slot * (i + 0.5);
+      return { date: e.date, label: shortDate(e.date), cx: round(cx), stops: bar(cx, e.stops, -1), packages: bar(cx, e.packages, 1) };
+    });
+    var every = list.length <= 7 ? 1 : list.length <= 14 ? 2 : Math.ceil(list.length / 6);
+    var xlabels = [];
+    groups.forEach(function (g, i) {
+      if ((groups.length - 1 - i) % every === 0) xlabels.push({ x: g.cx, text: g.label });
+    });
+    var ticks = [0, 0.5, 1].map(function (f) {
+      return { y: round(pad.t + plotH - f * plotH), label: String(round(max * f)) };
+    });
+    return { w: W, h: H, pad: pad, plotW: plotW, plotH: plotH, max: max, groups: groups, ticks: ticks, xlabels: xlabels, count: list.length };
+  }
+
+  function round(n) { return Math.round(n * 100) / 100; }
+
+  /* Markup for the chart. Colours come from CSS classes, so day and night themes both work. */
+  function chartSvg(model) {
+    var m = model;
+    var out = '<svg class="chart-svg" viewBox="0 0 ' + m.w + ' ' + m.h + '" role="img" aria-label="Stops and packages for the last ' + m.count + ' shifts" preserveAspectRatio="xMidYMid meet">';
+    m.ticks.forEach(function (t) {
+      out += '<line class="grid" x1="' + m.pad.l + '" x2="' + (m.w - m.pad.r) + '" y1="' + t.y + '" y2="' + t.y + '"/>';
+      out += '<text class="ytick" x="' + (m.pad.l - 4) + '" y="' + (t.y + 3) + '" text-anchor="end">' + t.label + '</text>';
+    });
+    m.groups.forEach(function (g) {
+      if (g.stops && g.stops.h > 0) out += '<rect class="bar-stops" rx="1.5" x="' + g.stops.x + '" y="' + g.stops.y + '" width="' + g.stops.w + '" height="' + g.stops.h + '"><title>' + g.label + ': ' + g.stops.value + ' stops</title></rect>';
+      if (g.packages && g.packages.h > 0) out += '<rect class="bar-pkgs" rx="1.5" x="' + g.packages.x + '" y="' + g.packages.y + '" width="' + g.packages.w + '" height="' + g.packages.h + '"><title>' + g.label + ': ' + g.packages.value + ' packages</title></rect>';
+    });
+    m.xlabels.forEach(function (l) {
+      out += '<text class="xtick" x="' + l.x + '" y="' + (m.h - 6) + '" text-anchor="middle">' + l.text + '</text>';
+    });
+    return out + '</svg>';
+  }
+
+  return {
+    MAX_ENTRIES: MAX_ENTRIES,
+    sanitize: sanitize,
+    upsert: upsert,
+    remove: remove,
+    summarize: summarize,
+    shortDate: shortDate,
+    niceMax: niceMax,
+    chartModel: chartModel,
+    chartSvg: chartSvg
+  };
+});

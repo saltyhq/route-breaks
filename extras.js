@@ -12,6 +12,7 @@
   var POS_KEY = 'route-breaks.pos';
   var SUN_KEY = 'route-breaks.sun';
   var NEAR_KEY = 'route-breaks.near';
+  var PANEL_KEY = 'route-breaks.panels';
   var DEFAULT_ZOOM = 8;
   var MIN_ZOOM = 5;
   var MAX_ZOOM = 11;
@@ -32,6 +33,17 @@
   }
   function writeJson(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (err) { /* private mode */ }
+  }
+
+  /* Remembered open/closed state of the collapsible panels. */
+  function panelOpen(key, fallback) {
+    var saved = readJson(PANEL_KEY);
+    return saved && typeof saved[key] === 'boolean' ? saved[key] : fallback;
+  }
+  function savePanel(key, open) {
+    var saved = readJson(PANEL_KEY) || {};
+    saved[key] = Boolean(open);
+    writeJson(PANEL_KEY, saved);
   }
 
   /* ---------- location ---------- */
@@ -77,24 +89,30 @@
 
   /* ---------- nearby ---------- */
 
+  /* Lists saved by older versions (deli / pizza groups) are dropped so the phone refreshes into food. */
+  function validNear(data) {
+    return data && data.groups && data.groups.food && data.groups.gas && data.groups.grocery ? data : null;
+  }
+
   var near = {
     open: false,
     auto: false,
     autoIndex: null,
-    tab: 'deli',
-    data: readJson(NEAR_KEY),
+    tab: 'food',
+    data: validNear(readJson(NEAR_KEY)),
     loading: false,
     status: ''
   };
   var nearEls = {};
-  var CAT_NAME = { deli: 'Deli', pizza: 'Pizza', gas: 'Gas', grocery: 'Grocery' };
-  var CATS = ['deli', 'pizza', 'gas', 'grocery'];
+  var CAT_NAME = { food: 'Food', gas: 'Gas', grocery: 'Grocery' };
+  var CATS = ['food', 'gas', 'grocery'];
+  var ROUTE_TIMEOUT_MS = 4500;
 
   /* All mirrors at once; the first valid answer wins. */
   function overpassPlaces(lat, lon) {
-    var body = 'data=' + encodeURIComponent(G.buildOverpassQuery(lat, lon, 6000));
+    var body = 'data=' + encodeURIComponent(G.buildOverpassQuery(lat, lon, 5000));
     var tries = OVERPASS.map(function (url) {
-      return fetchJson(url, 7000, {
+      return fetchJson(url, 12000, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body
@@ -114,7 +132,7 @@
     var dLat = 0.09;
     var dLon = 0.09 / Math.max(0.2, Math.cos(lat * Math.PI / 180));
     var box = [lon - dLon, lat + dLat, lon + dLon, lat - dLat].map(function (n) { return n.toFixed(5); }).join(',');
-    var jobs = [['gas', 'gas station'], ['deli', 'deli'], ['pizza', 'pizzeria'], ['grocery', 'supermarket'], ['grocery', 'grocery']];
+    var jobs = [['food', 'restaurant'], ['food', 'fast food'], ['food', 'deli'], ['food', 'cafe'], ['gas', 'gas station'], ['grocery', 'supermarket'], ['grocery', 'grocery']];
     var all = [];
     return jobs.reduce(function (chain, job) {
       return chain.then(function () {
@@ -132,6 +150,32 @@
     });
   }
 
+  /* One OSRM call for every candidate; on failure or timeout the straight-line estimate (~) is used. */
+  function withRoadTimes(places, p) {
+    var groups = G.groupPlaces(places, p.lat, p.lon, 10);
+    var flat = G.flattenGroups(groups);
+    function finish(minutes) {
+      G.applyDriveTimes(flat, minutes);
+      return { groups: G.rankGroups(groups), routed: Boolean(minutes) };
+    }
+    if (!flat.length) return finish(null);
+    return fetchJson(G.osrmTableUrl(p.lat, p.lon, flat), ROUTE_TIMEOUT_MS).then(function (json) {
+      return finish(G.parseOsrmDurations(json, flat.length));
+    }, function () {
+      return finish(null);
+    });
+  }
+
+  function updatedLabel(at) {
+    if (!at) return '';
+    var age = Date.now() - at;
+    if (age < 60 * 1000) return 'Updated just now';
+    var d = new Date(at);
+    var h = d.getHours();
+    var m = d.getMinutes();
+    return 'Updated ' + (h % 12 || 12) + ':' + (m < 10 ? '0' : '') + m + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+
   function loadNearby(force) {
     if (near.loading) return;
     var online = navigator.onLine !== false;
@@ -141,7 +185,7 @@
         renderNearby();
         return null;
       }
-      if (!force && G.cacheFresh(near.data, p.lat, p.lon, Date.now()) && near.data.groups && near.data.groups.grocery) {
+      if (!force && G.cacheFresh(near.data, p.lat, p.lon, Date.now()) && near.data.groups && near.data.groups.food) {
         renderNearby();
         return null;
       }
@@ -156,7 +200,9 @@
       return overpassPlaces(p.lat, p.lon).catch(function () {
         return nominatimPlaces(p.lat, p.lon);
       }).then(function (places) {
-        near.data = { at: Date.now(), lat: p.lat, lon: p.lon, groups: G.groupPlaces(places, p.lat, p.lon, 4) };
+        return withRoadTimes(places, p);
+      }).then(function (result) {
+        near.data = { v: 2, at: Date.now(), lat: p.lat, lon: p.lon, routed: result.routed, groups: result.groups };
         writeJson(NEAR_KEY, near.data);
         near.status = '';
       }, function () {
@@ -189,7 +235,9 @@
       head = 'Break ' + near.autoIndex + ' in ' + Math.max(1, Math.round(near.winMinutes)) + ' min';
     }
     el.head.textContent = head;
-    el.sub.textContent = "Food · gas · grocery";
+    var upd = near.data ? updatedLabel(near.data.at) : '';
+    if (upd && near.data.routed === false) upd += ' · est.';
+    el.sub.textContent = upd || 'Food · gas · grocery';
     if (!near.open) return;
     var groups = near.data && near.data.groups;
     var cats = CATS;
@@ -215,10 +263,10 @@
         name.textContent = place.name;
         var dist = document.createElement('span');
         dist.className = 'place-dist';
-        dist.textContent = G.formatDriveMinutes(place.miles);
+        dist.textContent = G.formatDrive(place);
         a.appendChild(name);
         a.appendChild(dist);
-        if (near.tab === 'deli' || near.tab === 'pizza') {
+        if (near.tab === 'food') {
           var row = document.createElement('div');
           row.className = 'place-row';
           row.appendChild(a);
@@ -245,6 +293,7 @@
     }
     el.status.textContent = near.status;
     el.status.hidden = !near.status;
+
   }
 
   function initNearby() {
@@ -256,6 +305,7 @@
     nearEls.refresh = $('near-refresh');
     nearEls.list = $('near-list');
     nearEls.status = $('near-status');
+    near.open = panelOpen('nearby', false);
     nearEls.tabs = Array.prototype.slice.call(document.querySelectorAll('#near-tabs [data-cat]'));
     nearEls.tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
@@ -266,15 +316,17 @@
     nearEls.btn.addEventListener('click', function () {
       if (near.open) {
         setNearOpen(false, false);
+        savePanel('nearby', false);
       } else {
         setNearOpen(true, false);
-        loadNearby(true);
+        savePanel('nearby', true);
+        loadNearby(false);
       }
     });
     $('near-refresh').addEventListener('click', function () { loadNearby(true); });
     window.setInterval(function () {
       if (document.visibilityState === 'visible') loadNearby(true);
-    }, 5 * 60 * 1000);
+    }, 10 * 60 * 1000);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') loadNearby(false);
     });
@@ -299,10 +351,8 @@
         return;
       }
     }
-    if (near.open) {
-      renderNearby();
-      if (document.visibilityState === 'visible') loadNearby(false);
-    }
+    renderNearby();
+    if (document.visibilityState === 'visible') loadNearby(false);
   }
 
 
@@ -342,6 +392,12 @@
     radar.windyFor = { lat: p.lat, lon: p.lon };
   }
 
+  function applyRadarPanel() {
+    radarEls.body.hidden = !radar.open;
+    radarEls.head.setAttribute('aria-expanded', radar.open ? 'true' : 'false');
+    radarEls.panel.classList.toggle('is-open', radar.open);
+  }
+
   function setMode(mode) {
     mode = mode === 'windy' ? 'windy' : 'rainviewer';
     if (mode === radar.mode) return;
@@ -367,6 +423,7 @@
     lastAlertKey: null,
     dismissed: null,
     stamps: [],
+    open: true,
     mode: 'rainviewer',
     windyFor: null,
     msg: ''
@@ -596,8 +653,9 @@
       var theme = hooks.theme();
       var stale = Date.now() - radar.builtAt > 5 * 60 * 1000;
       var jobs = [refreshWeather(p)];
-      if (radar.mode === 'windy') updateWindy(p);
-      else if (force || stale || movedFar(p) || radar.builtTheme !== theme || radar.builtZoom !== radar.zoom) jobs.push(buildRadar(p, theme));
+      if (radar.mode === 'windy') {
+        if (radar.open) updateWindy(p);
+      } else if (radar.open && (force || stale || movedFar(p) || radar.builtTheme !== theme || radar.builtZoom !== radar.zoom)) jobs.push(buildRadar(p, theme));
       return Promise.all(jobs);
     });
   }
@@ -609,6 +667,17 @@
     radarEls.note = $('map-note');
     radarEls.me = radarEls.map.querySelector('.me');
     radarEls.msg = $('radar-msg');
+    radarEls.panel = $('radar-panel');
+    radarEls.head = $('radar-btn');
+    radarEls.body = $('radar-body');
+    radar.open = panelOpen('radar', true);
+    applyRadarPanel();
+    radarEls.head.addEventListener('click', function () {
+      radar.open = !radar.open;
+      savePanel('radar', radar.open);
+      applyRadarPanel();
+      if (radar.open) refreshRadar(true);
+    });
     radarEls.windy = $('windy');
     radarEls.modes = Array.prototype.slice.call(document.querySelectorAll('#radar-mode button'));
     radar.mode = readMode();
@@ -721,6 +790,8 @@
     update: updateNearby,
     themeChanged: function () { refreshRadar(false); },
     position: function () { return pos; },
+    panel: panelOpen,
+    setPanel: savePanel,
     testChime: function () { unlockAudio(); chime(); }
   };
 })();

@@ -74,3 +74,11 @@ When you change HTML, CSS, JS, or icons, bump `CACHE` at the top of `sw.js` (for
 | `manifest.webmanifest` | Home Screen install |
 | `apple-touch-icon.png` | 180×180 iOS icon |
 | `test/plan.test.js` | `200 7:30` and `187 730` |
+
+## v12
+
+- Landscape layout: two columns, everything fits one screen. -/+ sits far from Reset and Van Mileage Form.
+- Food tab (restaurants, fast food, cafes, delis, bakeries) next to Gas and Grocery, with a menu button on each food row.
+- Nearby refreshes every 10 minutes (or after moving about half a mile) and ranks by real road drive time (OSRM). "~" means a straight-line estimate.
+- Collapsible Nearby, Radar and Route & settings, state remembered. Rain Now/+15/+30 stays visible while Radar is collapsed.
+- Done / Left / Packages tracking updates on every tap. Stats menu graphs stops and packages per shift (stored on the phone only).

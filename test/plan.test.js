@@ -198,16 +198,25 @@ assert.equal(g.mapsLink({ lat: 41.5, lon: -73.1, name: "Amalfi's Pizza & Deli" }
 
 /* --- place classification and grouping --- */
 assert.deepEqual(g.classifyPlace({ amenity: 'fuel', name: 'Shell' }), ['gas']);
-assert.deepEqual(g.classifyPlace({ shop: 'deli', name: 'Fulling Mills Deli' }), ['deli']);
-assert.deepEqual(g.classifyPlace({ amenity: 'restaurant', cuisine: 'pizza', name: 'Luigi' }), ['pizza']);
-assert.deepEqual(g.classifyPlace({ amenity: 'fast_food', name: "Amalfi's Pizza & Deli" }), ['pizza', 'deli']);
-assert.deepEqual(g.classifyPlace({ amenity: 'fast_food', name: 'Subs and Wings' }), ['deli']);
-assert.deepEqual(g.classifyPlace({ amenity: 'restaurant', name: 'Taco Bell' }), []);
+assert.deepEqual(g.classifyPlace({ shop: 'deli', name: 'Fulling Mills Deli' }), ['food']);
+assert.deepEqual(g.classifyPlace({ amenity: 'restaurant', cuisine: 'pizza', name: 'Luigi' }), ['food']);
+assert.deepEqual(g.classifyPlace({ amenity: 'fast_food', name: "Amalfi's Pizza & Deli" }), ['food']);
+assert.deepEqual(g.classifyPlace({ amenity: 'restaurant', name: 'Taco Bell' }), ['food']);
+['restaurant', 'fast_food', 'cafe', 'food_court', 'diner', 'ice_cream'].forEach(function (a) {
+  assert.deepEqual(g.classifyPlace({ amenity: a, name: 'X' }), ['food'], a);
+});
+['deli', 'bakery', 'pastry', 'butcher'].forEach(function (sh) {
+  assert.deepEqual(g.classifyPlace({ shop: sh, name: 'X' }), ['food'], sh);
+});
+assert.deepEqual(g.classifyPlace({ shop: 'greengrocer', name: 'Greens' }), ['grocery']);
+assert.deepEqual(g.classifyPlace({ amenity: 'bank', name: 'Bank' }), []);
 assert.deepEqual(g.classifyPlace({ shop: 'supermarket', name: 'Stop & Shop' }), ['grocery']);
 assert.deepEqual(g.classifyPlace({ shop: 'grocery', name: "Pat's" }), ['grocery']);
 assert.deepEqual(g.classifyPlace({ shop: 'convenience', name: 'Cumberland Farms' }), ['grocery']);
 assert.deepEqual(g.classifyPlace({ shop: 'clothes', name: 'Gap' }), []);
 assert.match(g.buildOverpassQuery(41.5, -73.0, 6000), /supermarket\|grocery\|convenience/);
+assert.match(g.buildOverpassQuery(41.5, -73.0, 6000), /restaurant\|fast_food\|cafe\|food_court\|diner\|ice_cream/);
+assert.match(g.buildOverpassQuery(41.5, -73.0, 6000), /deli\|bakery\|pastry\|butcher/);
 assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'Aldi' }], 'grocery')[0].cats[0], 'grocery');
 var overpass = { elements: [
   { type: 'node', lat: 41.56, lon: -73.05, tags: { amenity: 'fuel', brand: 'Mobil' } },
@@ -218,19 +227,22 @@ var overpass = { elements: [
 var places = g.parseOverpass(overpass);
 assert.equal(places.length, 3);
 var groups = g.groupPlaces(places, 41.5582, -73.0515, 4);
-assert.deepEqual(groups.deli.map(function (p) { return p.name; }), ['Near Deli', 'Far Deli']);
+assert.deepEqual(groups.food.map(function (p) { return p.name; }), ['Near Deli', 'Far Deli']);
 assert.equal(groups.gas[0].name, 'Mobil');
-assert.equal(groups.pizza.length, 0);
+assert.equal(groups.pizza, undefined);
 assert.deepEqual(groups.grocery, []);
-assert.ok(groups.deli[0].miles < groups.deli[1].miles);
-assert.equal(g.groupPlaces(places, 41.5582, -73.0515, 1).deli.length, 1);
+assert.ok(groups.food[0].miles < groups.food[1].miles);
+assert.equal(g.groupPlaces(places, 41.5582, -73.0515, 1).food.length, 1);
 assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: '', display_name: 'Citgo, 1 Main St' }], 'gas')[0].name, 'Citgo');
 
-/* cache: 5 minutes and 0.3 mi */
+/* cache: 10 minutes and 0.5 mi */
 var cacheEntry = { at: 1000000, lat: 41.5582, lon: -73.0515 };
-assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 4 * 60000), true);
-assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 6 * 60000), false);
+assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 9 * 60000), true);
+assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 11 * 60000), false);
 assert.equal(g.cacheFresh(cacheEntry, 41.5700, -73.0515, 1000000 + 60000), false);
+assert.equal(g.cacheFresh(cacheEntry, 41.5640, -73.0515, 1000000 + 60000), true);
+assert.equal(g.cacheFresh(cacheEntry, 41.5670, -73.0515, 1000000 + 60000), false);
+assert.equal(g.NEAR_CACHE_MS, 10 * 60 * 1000);
 
 /* --- heavy rain classification --- */
 assert.equal(g.classifyRain(0, 0).level, 'dry');
@@ -365,22 +377,22 @@ assert.equal(g.formatDriveMinutes(3.0), '9 min');
 /* --- menu links for deli/pizza --- */
 var ovMenu = g.parseOverpass({ elements: [
   { lat: 41.55, lon: -73.05, tags: { name: 'Menu Deli', shop: 'deli', 'website:menu': 'menudeli.com/menu', website: 'https://menudeli.com', 'addr:city': 'Waterbury' } },
-  { lat: 41.56, lon: -73.05, tags: { name: 'Yes Menu Pizza', cuisine: 'pizza', menu: 'yes', website: 'http://yesmenu.example/menu' } },
+  { lat: 41.56, lon: -73.05, tags: { name: 'Yes Menu Pizza', amenity: 'restaurant', cuisine: 'pizza', menu: 'yes', website: 'http://yesmenu.example/menu' } },
   { lat: 41.57, lon: -73.05, tags: { name: 'Bad Site Deli', shop: 'deli', website: 'javascript:alert(1)' } },
-  { lat: 41.58, lon: -73.05, tags: { name: 'Contact Pizza', cuisine: 'pizza', 'contact:website': 'contactpizza.example' } }
+  { lat: 41.58, lon: -73.05, tags: { name: 'Contact Pizza', amenity: 'restaurant', cuisine: 'pizza', 'contact:website': 'contactpizza.example' } }
 ] });
 assert.equal(ovMenu[0].menuUrl, 'https://menudeli.com/menu');
 assert.equal(ovMenu[0].city, 'Waterbury');
 assert.equal(ovMenu[1].menuUrl, 'https://yesmenu.example/menu');
 assert.equal(ovMenu[2].menuUrl, '');
 assert.equal(ovMenu[3].menuUrl, 'https://contactpizza.example');
-var nomCity = g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'DaDa Deli', display_name: 'DaDa Deli, 12, East Main Street, Waterbury, New Haven County, Connecticut, 06702, United States' }], 'deli')[0];
+var nomCity = g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'DaDa Deli', display_name: 'DaDa Deli, 12, East Main Street, Waterbury, New Haven County, Connecticut, 06702, United States' }], 'food')[0];
 assert.equal(nomCity.city, 'Waterbury');
-assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'DaDa Deli', display_name: 'DaDa Deli, 757, Meriden Road, East Farms, Waterbury, Naugatuck Valley Planning Region, Connecticut, 06705, United States' }], 'deli')[0].city, 'Waterbury');
-assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'Fulling Mills Deli', display_name: 'Fulling Mills Deli, Prospect Street, Union City, Naugatuck, Naugatuck Valley Planning Region, Connecticut, 06770, United States' }], 'deli')[0].city, 'Naugatuck');
+assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'DaDa Deli', display_name: 'DaDa Deli, 757, Meriden Road, East Farms, Waterbury, Naugatuck Valley Planning Region, Connecticut, 06705, United States' }], 'food')[0].city, 'Waterbury');
+assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'Fulling Mills Deli', display_name: 'Fulling Mills Deli, Prospect Street, Union City, Naugatuck, Naugatuck Valley Planning Region, Connecticut, 06770, United States' }], 'food')[0].city, 'Naugatuck');
 var groupedMenu = g.groupPlaces(ovMenu.concat([nomCity]), 41.5582, -73.0515, 10);
-assert.equal(groupedMenu.deli.filter(function (p) { return p.name === 'Menu Deli'; })[0].menuUrl, 'https://menudeli.com/menu');
-assert.equal(groupedMenu.deli.filter(function (p) { return p.name === 'DaDa Deli'; })[0].city, 'Waterbury');
+assert.equal(groupedMenu.food.filter(function (p) { return p.name === 'Menu Deli'; })[0].menuUrl, 'https://menudeli.com/menu');
+assert.equal(groupedMenu.food.filter(function (p) { return p.name === 'DaDa Deli'; })[0].city, 'Waterbury');
 assert.equal(g.menuLink({ name: 'Menu Deli', menuUrl: 'https://menudeli.com/menu', city: 'Waterbury' }), 'https://menudeli.com/menu');
 assert.equal(g.menuLink({ name: 'DaDa Deli', menuUrl: '', city: 'Waterbury' }), 'https://www.google.com/search?q=DaDa%20Deli%20Waterbury%20menu');
 assert.equal(g.menuLink({ name: 'Plain Pizza' }), 'https://www.google.com/search?q=Plain%20Pizza%20menu');
@@ -409,5 +421,99 @@ assert.equal(g.windyEmbedUrl(41.5582, -73.0515), 'https://embed.windy.com/embed.
   assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /mesonet|nexrad|iastate/i);
 });
 assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="radar-mode"/);
+
+
+/* --- OSRM road times: parse, attach, sort, label --- */
+var osrmUrl = g.osrmTableUrl(41.5582, -73.0515, [{ lat: 41.5846, lon: -73.0413 }, { lat: 41.5558, lon: -72.9941 }]);
+assert.equal(osrmUrl, 'https://router.project-osrm.org/table/v1/driving/-73.05150,41.55820;-73.04130,41.58460;-72.99410,41.55580?sources=0&annotations=duration');
+assert.deepEqual(g.parseOsrmDurations({ code: 'Ok', durations: [[0, 400, 29, null, 3600]] }, 4), [7, 1, null, 60]);
+assert.equal(g.parseOsrmDurations({ code: 'Ok', durations: [[0, null, null]] }, 2), null);
+assert.equal(g.parseOsrmDurations({ code: 'NoRoute' }, 2), null);
+assert.equal(g.parseOsrmDurations({ code: 'Ok', durations: [[0, 100]] }, 3), null);
+assert.equal(g.parseOsrmDurations(null, 1), null);
+
+var rg = { food: [
+  { name: 'Close but slow', miles: 0.5, lat: 0, lon: 0 },
+  { name: 'Far but quick', miles: 2.0, lat: 0, lon: 0 },
+  { name: 'No route', miles: 0.9, lat: 0, lon: 0 },
+  { name: 'Third', miles: 1.0, lat: 0, lon: 0 }
+], gas: [{ name: 'Gas', miles: 0.3, lat: 0, lon: 0 }], grocery: [] };
+var rflat = g.flattenGroups(rg);
+assert.equal(rflat.length, 5);
+g.applyDriveTimes(rflat, [12, 4, null, 9, 2]);
+assert.equal(rg.food[2].est, true);
+assert.equal(rg.food[2].driveMin, g.driveMinutes(0.9));
+var ranked = g.rankGroups(rg, { food: 3, gas: 5, grocery: 5 });
+assert.deepEqual(ranked.food.map(function (p) { return p.name; }), ['No route', 'Far but quick', 'Third']);
+assert.equal(ranked.food.length, 3);
+assert.equal(g.formatDrive({ miles: 2, driveMin: 4, est: false }), '4 min');
+assert.equal(g.formatDrive({ miles: 2, driveMin: 4, est: true }), '~4 min');
+assert.equal(g.formatDrive({ miles: 1.9 }), '~6 min');
+g.applyDriveTimes(rflat, null);
+assert.ok(rflat.every(function (p) { return p.est === true && p.driveMin >= 1; }));
+
+/* --- new layout hooks --- */
+var htmlNow = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+['radar-btn', 'radar-body', 'rain', 'stop-inc', 'stop-dec', 'dock'].forEach(function (id) {
+  assert.ok(htmlNow.indexOf('id="' + id + '"') >= 0 || htmlNow.indexOf('class="' + id + '"') >= 0, id);
+});
+assert.match(htmlNow, /data-cat="food"/);
+assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
+assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
+assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
+assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v12/);
+
+
+/* --- shift history, summary and chart (stats.js) --- */
+var st = require('../stats.js');
+var hist = [];
+hist = st.upsert(hist, { date: '2026-12-02', stops: 180, packages: 300, done: 180, startMinutes: 450, shiftMinutes: 720 });
+hist = st.upsert(hist, { date: '2026-12-01', stops: 200, packages: 380, done: 200, startMinutes: 450, shiftMinutes: 720 });
+hist = st.upsert(hist, { date: '2026-12-03', stops: 150, packages: null, done: 40, startMinutes: 450, shiftMinutes: 720 });
+assert.deepEqual(hist.map(function (e) { return e.date; }), ['2026-12-01', '2026-12-02', '2026-12-03']);
+hist = st.upsert(hist, { date: '2026-12-03', stops: 160, packages: 250, done: 60, startMinutes: 450, shiftMinutes: 720 });
+assert.equal(hist.length, 3);
+assert.equal(hist[2].stops, 160);
+assert.equal(hist[2].packages, 250);
+assert.deepEqual(Object.keys(hist[2]).sort(), ['date', 'done', 'packages', 'shiftMinutes', 'startMinutes', 'stops']);
+assert.deepEqual(st.summarize(hist), { shifts: 3, avgStops: 180, avgPackages: 310, packagesPerStop: 1.7 });
+assert.deepEqual(st.summarize([]), { shifts: 0, avgStops: null, avgPackages: null, packagesPerStop: null });
+assert.equal(st.remove(hist, '2026-12-02').length, 2);
+assert.equal(st.upsert(hist, { date: 'nope', stops: 5 }).length, 3);
+assert.equal(st.upsert(hist, { date: '2026-12-09', stops: 0 }).length, 3);
+assert.equal(st.sanitize('junk').length, 0);
+assert.equal(st.sanitize([{ date: '2026-12-01', stops: 10 }, { date: '2026-12-01', stops: 12 }, null]).length, 1);
+assert.equal(st.shortDate('2026-12-09'), '12/9');
+assert.equal(st.niceMax(342), 500);
+assert.equal(st.niceMax(180), 200);
+var cm = st.chartModel(hist, 14);
+assert.equal(cm.count, 3);
+assert.equal(cm.max, 500);
+assert.equal(cm.groups[0].stops.value, 200 === hist[0].stops ? 200 : 0);
+assert.equal(cm.groups[2].packages.value, 250);
+assert.ok(cm.groups[0].stops.h > cm.groups[1].stops.h);
+assert.ok(cm.groups.every(function (g) { return g.stops.y + g.stops.h <= cm.pad.t + cm.plotH + 0.01; }));
+assert.equal(st.chartModel(hist, 2).count, 2);
+var svg = st.chartSvg(cm);
+assert.match(svg, /^<svg[^>]*viewBox="0 0 320 150"/);
+assert.equal((svg.match(/class="bar-stops"/g) || []).length, 3);
+assert.equal((svg.match(/class="bar-pkgs"/g) || []).length, 3);
+assert.doesNotMatch(svg, /#[0-9a-f]{3,6}|https?:|<script/i);
+var many = [];
+for (var di = 1; di <= 40; di += 1) many = st.upsert(many, { date: '2026-11-' + (di < 10 ? '0' + di : String(Math.min(di, 30))), stops: 100 + di, packages: 200 + di, done: 0 });
+assert.ok(st.chartModel(many, 21).count <= 21);
+
+/* --- left / done / packages hooks --- */
+var htmlStats = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+['left-stop', 'current-stop', 'packages', 'stats-panel', 'hist-chart', 'hist-list', 'hist-summary'].forEach(function (id) {
+  assert.ok(htmlStats.indexOf('id="' + id + '"') >= 0, id);
+});
+assert.match(htmlStats, /src="\.\/stats\.js"/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /\.\/stats\.js/);
+var appJs = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+assert.match(appJs, /route-breaks\.history/);
+assert.match(appJs, /state\.currentStop = plan\.stops - n/);
+assert.doesNotMatch(appJs.slice(appJs.indexOf("els.clearDay.addEventListener"), appJs.indexOf("els.resetForm.addEventListener")), /HISTORY_KEY|shifts\s*=/);
 
 console.log('all tests passed');

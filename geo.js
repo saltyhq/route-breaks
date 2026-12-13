@@ -46,36 +46,28 @@
 
   /* ---------- places ---------- */
 
-  var PIZZA_NAME = /pizz|pizzeria/i;
-  var DELI_NAME = /\bdeli\b|delicatessen|sandwich|\bsubs?\b|\bhoagie|\bgrinder/i;
+  var FOOD_AMENITY = /^(restaurant|fast_food|cafe|food_court|diner|ice_cream)$/;
+  var FOOD_SHOP = /^(deli|bakery|pastry|butcher)$/;
+  var GROCERY_SHOP = /^(supermarket|grocery|convenience|greengrocer)$/;
 
+  /* Three groups only: food (every kind of eatery), gas, grocery. */
   function classifyPlace(tags) {
     tags = tags || {};
-    var cats = [];
-    var name = tags.name || '';
-    var cuisine = String(tags.cuisine || '');
-    if (tags.amenity === 'fuel') {
-      return ['gas'];
-    }
-    if (/^(supermarket|grocery|convenience|greengrocer)$/.test(tags.shop || '')) {
-      return ['grocery'];
-    }
-    var food = !tags.amenity || /^(restaurant|fast_food|cafe|food_court)$/.test(tags.amenity);
-    if (/pizza/i.test(cuisine) || (food && PIZZA_NAME.test(name))) cats.push('pizza');
-    if (tags.shop === 'deli' || /sandwich|deli/i.test(cuisine) || (food && DELI_NAME.test(name))) cats.push('deli');
-    return cats;
+    if (tags.amenity === 'fuel') return ['gas'];
+    if (GROCERY_SHOP.test(tags.shop || '')) return ['grocery'];
+    if (FOOD_AMENITY.test(tags.amenity || '') || FOOD_SHOP.test(tags.shop || '')) return ['food'];
+    return [];
   }
 
   function buildOverpassQuery(lat, lon, radiusM) {
-    var r = Math.round(radiusM || 6000);
+    var r = Math.round(radiusM || 5000);
     var at = '(around:' + r + ',' + lat + ',' + lon + ')';
-    return '[out:json][timeout:15];(' +
+    return '[out:json][timeout:20];(' +
       'nwr["amenity"="fuel"]' + at + ';' +
-      'nwr["shop"="deli"]' + at + ';' +
-      'nwr["shop"~"^(supermarket|grocery|convenience)$"]' + at + ';' +
-      'nwr["cuisine"~"pizza|sandwich|deli",i]' + at + ';' +
-      'nwr["name"~"pizz|deli|sandwich|subs?( |$)",i]["amenity"~"restaurant|fast_food|cafe"]' + at + ';' +
-      ');out center tags 400;';
+      'nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|diner|ice_cream)$"]' + at + ';' +
+      'nwr["shop"~"^(deli|bakery|pastry|butcher)$"]' + at + ';' +
+      'nwr["shop"~"^(supermarket|grocery|convenience|greengrocer)$"]' + at + ';' +
+      ');out center tags 1500;';
   }
 
   /* Menu links: OSM menu/website tags when present, otherwise a Google search for the menu. */
@@ -133,7 +125,7 @@
     return 'https://www.google.com/search?q=' + encodeURIComponent(q.trim());
   }
 
-  var FALLBACK_NAME = { gas: 'Gas station', pizza: 'Pizza', deli: 'Deli', grocery: 'Grocery' };
+  var FALLBACK_NAME = { gas: 'Gas station', food: 'Restaurant', grocery: 'Grocery' };
 
   function parseOverpass(json) {
     var out = [];
@@ -153,7 +145,7 @@
     return out;
   }
 
-  var NOMINATIM_CAT = { gas: 'gas', deli: 'deli', pizza: 'pizza', grocery: 'grocery' };
+  var NOMINATIM_CAT = { gas: 'gas', food: 'food', grocery: 'grocery' };
 
   function parseNominatim(list, cat) {
     var out = [];
@@ -169,9 +161,15 @@
     return out;
   }
 
+  /* Candidates per category are the closest by straight line; routing then re-ranks them. */
+  var CANDIDATES = 10;
+  var NEAR_LIMIT = { food: 6, gas: 5, grocery: 5 };
+  var NEAR_CACHE_MS = 10 * 60 * 1000;
+  var NEAR_MOVE_MILES = 0.5;
+
   function groupPlaces(places, lat, lon, perCat) {
-    var limit = perCat || 4;
-    var groups = { deli: [], pizza: [], gas: [], grocery: [] };
+    var limit = perCat || CANDIDATES;
+    var groups = { food: [], gas: [], grocery: [] };
     var seen = {};
     places.forEach(function (p) {
       var miles = distanceMiles(lat, lon, p.lat, p.lon);
@@ -190,11 +188,85 @@
     return groups;
   }
 
-  /* Reuse cached places for 5 minutes unless Jim moved more than 0.3 mi. */
+  /* Every candidate in one flat list (same objects as in the groups), in a stable order. */
+  function flattenGroups(groups) {
+    var out = [];
+    Object.keys(groups).forEach(function (cat) {
+      (groups[cat] || []).forEach(function (p) { out.push(p); });
+    });
+    return out;
+  }
+
+  /* OSRM table: one call, from Jim (index 0) to every place. Seconds come back in durations[0][1..n]. */
+  function osrmTableUrl(lat, lon, places) {
+    var coords = [lon.toFixed(5) + ',' + lat.toFixed(5)].concat(places.map(function (p) {
+      return Number(p.lon).toFixed(5) + ',' + Number(p.lat).toFixed(5);
+    }));
+    return 'https://router.project-osrm.org/table/v1/driving/' + coords.join(';') + '?sources=0&annotations=duration';
+  }
+
+  /* -> array of whole road minutes (min 1) per place, or null where OSRM had no route. null overall if unusable. */
+  function parseOsrmDurations(json, count) {
+    if (!json || json.code !== 'Ok' || !Array.isArray(json.durations) || !Array.isArray(json.durations[0])) return null;
+    var row = json.durations[0];
+    if (row.length < count + 1) return null;
+    var out = [];
+    var good = 0;
+    for (var i = 1; i <= count; i += 1) {
+      var sec = row[i];
+      if (typeof sec === 'number' && isFinite(sec) && sec >= 0) {
+        out.push(Math.max(1, Math.round(sec / 60)));
+        good += 1;
+      } else {
+        out.push(null);
+      }
+    }
+    return good ? out : null;
+  }
+
+  /* Sets driveMin on each place: real road minutes (est false) or the straight-line estimate (est true). */
+  function applyDriveTimes(places, minutes) {
+    places.forEach(function (p, i) {
+      var m = minutes && minutes[i] != null ? minutes[i] : null;
+      if (m != null) {
+        p.driveMin = m;
+        p.est = false;
+      } else {
+        p.driveMin = driveMinutes(p.miles);
+        p.est = true;
+      }
+    });
+    return places;
+  }
+
+  /* Closest first by drive minutes (real beats estimate on a tie), then trim each category. */
+  function rankGroups(groups, limits) {
+    var lim = limits || NEAR_LIMIT;
+    Object.keys(groups).forEach(function (cat) {
+      groups[cat].sort(function (a, b) {
+        var da = a.driveMin != null ? a.driveMin : driveMinutes(a.miles);
+        var db = b.driveMin != null ? b.driveMin : driveMinutes(b.miles);
+        if (da !== db) return da - db;
+        if (Boolean(a.est) !== Boolean(b.est)) return a.est ? 1 : -1;
+        return a.miles - b.miles;
+      });
+      groups[cat] = groups[cat].slice(0, lim[cat] || 5);
+    });
+    return groups;
+  }
+
+  /* '6 min' for real road time, '~6 min' for a straight-line estimate. */
+  function formatDrive(place) {
+    var m = place.driveMin != null ? place.driveMin : driveMinutes(place.miles);
+    if (m == null) return '';
+    return (place.driveMin != null && !place.est ? '' : '~') + m + ' min';
+  }
+
+  /* Reuse the list for 10 minutes unless Jim moved more than half a mile. */
   function cacheFresh(cache, lat, lon, nowMs) {
     if (!cache || typeof cache.at !== 'number') return false;
-    if (nowMs - cache.at > 5 * 60 * 1000) return false;
-    return distanceMiles(cache.lat, cache.lon, lat, lon) <= 0.3;
+    if (nowMs - cache.at > NEAR_CACHE_MS) return false;
+    return distanceMiles(cache.lat, cache.lon, lat, lon) <= NEAR_MOVE_MILES;
   }
 
   /* ---------- rain ---------- */
@@ -436,6 +508,14 @@
     parseOverpass: parseOverpass,
     parseNominatim: parseNominatim,
     groupPlaces: groupPlaces,
+    flattenGroups: flattenGroups,
+    osrmTableUrl: osrmTableUrl,
+    parseOsrmDurations: parseOsrmDurations,
+    applyDriveTimes: applyDriveTimes,
+    rankGroups: rankGroups,
+    formatDrive: formatDrive,
+    NEAR_LIMIT: NEAR_LIMIT,
+    NEAR_CACHE_MS: NEAR_CACHE_MS,
     cacheFresh: cacheFresh,
     classifyRain: classifyRain,
     rainOutlook: rainOutlook,
