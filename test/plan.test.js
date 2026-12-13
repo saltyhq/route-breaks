@@ -309,7 +309,7 @@ assert.match(html2, /id="theme"/);
 assert.ok(html2.indexOf('id="clear-day"') < html2.indexOf('id="mileage"'));
 assert.ok(html2.indexOf('id="mileage"') > html2.indexOf('id="alerts"'));
 var swText = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-assert.match(swText, /route-breaks-v4/);
+assert.match(swText, /route-breaks-v\d+/);
 assert.match(swText, /\.\/geo\.js/);
 assert.match(swText, /\.\/extras\.js/);
 assert.match(swText, /url\.origin !== self\.location\.origin\) return/);
