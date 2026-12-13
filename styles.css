@@ -1712,3 +1712,11 @@ html { overscroll-behavior: none; }
 .auto-pill[data-tone="behind"] { color: var(--muted); }
 .auto-pill[data-tone="behind"]::before { background: var(--muted); }
 .auto-pill[data-tone="onpace"]::before { background: var(--accent); }
+/* v21: Call Dispatch under the Van Mileage Form (Settings) */
+.dispatch {
+  flex-direction: row; gap: 10px; background: transparent; color: var(--prime);
+  border: 1.5px solid color-mix(in srgb, var(--prime) 45%, transparent); text-decoration: none;
+}
+.dispatch:active { background: var(--card2); }
+.dispatch-txt { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.1; }
+.dispatch small { font-size: 12px; font-weight: 650; color: var(--muted); letter-spacing: 0.02em; }
