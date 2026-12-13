@@ -175,6 +175,8 @@
     if (open) loadNearby(false);
   }
 
+  var MENU_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v6a2.5 2.5 0 0 0 5 0V3"/><path d="M7.5 3v18"/><path d="M17.5 3c-1.7 1.2-2.5 3.4-2.5 6 0 2 1 3.2 2.5 3.5V21"/><path d="M17.5 3v18"/></svg>';
+
   function renderNearby() {
     var el = nearEls;
     el.body.hidden = !near.open;
@@ -216,7 +218,23 @@
         dist.textContent = G.formatDriveMinutes(place.miles);
         a.appendChild(name);
         a.appendChild(dist);
-        el.list.appendChild(a);
+        if (near.tab === 'deli' || near.tab === 'pizza') {
+          var row = document.createElement('div');
+          row.className = 'place-row';
+          row.appendChild(a);
+          var menu = document.createElement('a');
+          menu.className = 'place-menu';
+          menu.href = G.menuLink(place);
+          menu.target = '_blank';
+          menu.rel = 'noopener noreferrer';
+          menu.setAttribute('aria-label', 'Menu for ' + place.name);
+          menu.title = 'Menu';
+          menu.innerHTML = MENU_ICON;
+          row.appendChild(menu);
+          el.list.appendChild(row);
+        } else {
+          el.list.appendChild(a);
+        }
       });
       if (!groups[near.tab].length && !near.loading) {
         var none = document.createElement('p');

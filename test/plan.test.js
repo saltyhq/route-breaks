@@ -363,4 +363,28 @@ console.log('187 730 → stops 47/94/141, last leg 46, 140/93/46 left');
 assert.equal(g.driveMinutes(0.1), 1);
 assert.equal(g.driveMinutes(1.9), 6);
 assert.equal(g.formatDriveMinutes(3.0), '9 min');
+
+/* --- menu links for deli/pizza --- */
+var ovMenu = g.parseOverpass({ elements: [
+  { lat: 41.55, lon: -73.05, tags: { name: 'Menu Deli', shop: 'deli', 'website:menu': 'menudeli.com/menu', website: 'https://menudeli.com', 'addr:city': 'Waterbury' } },
+  { lat: 41.56, lon: -73.05, tags: { name: 'Yes Menu Pizza', cuisine: 'pizza', menu: 'yes', website: 'http://yesmenu.example/menu' } },
+  { lat: 41.57, lon: -73.05, tags: { name: 'Bad Site Deli', shop: 'deli', website: 'javascript:alert(1)' } },
+  { lat: 41.58, lon: -73.05, tags: { name: 'Contact Pizza', cuisine: 'pizza', 'contact:website': 'contactpizza.example' } }
+] });
+assert.equal(ovMenu[0].menuUrl, 'https://menudeli.com/menu');
+assert.equal(ovMenu[0].city, 'Waterbury');
+assert.equal(ovMenu[1].menuUrl, 'https://yesmenu.example/menu');
+assert.equal(ovMenu[2].menuUrl, '');
+assert.equal(ovMenu[3].menuUrl, 'https://contactpizza.example');
+var nomCity = g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'DaDa Deli', display_name: 'DaDa Deli, 12, East Main Street, Waterbury, New Haven County, Connecticut, 06702, United States' }], 'deli')[0];
+assert.equal(nomCity.city, 'Waterbury');
+assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'DaDa Deli', display_name: 'DaDa Deli, 757, Meriden Road, East Farms, Waterbury, Naugatuck Valley Planning Region, Connecticut, 06705, United States' }], 'deli')[0].city, 'Waterbury');
+assert.equal(g.parseNominatim([{ lat: '41.5', lon: '-73.0', name: 'Fulling Mills Deli', display_name: 'Fulling Mills Deli, Prospect Street, Union City, Naugatuck, Naugatuck Valley Planning Region, Connecticut, 06770, United States' }], 'deli')[0].city, 'Naugatuck');
+var groupedMenu = g.groupPlaces(ovMenu.concat([nomCity]), 41.5582, -73.0515, 10);
+assert.equal(groupedMenu.deli.filter(function (p) { return p.name === 'Menu Deli'; })[0].menuUrl, 'https://menudeli.com/menu');
+assert.equal(groupedMenu.deli.filter(function (p) { return p.name === 'DaDa Deli'; })[0].city, 'Waterbury');
+assert.equal(g.menuLink({ name: 'Menu Deli', menuUrl: 'https://menudeli.com/menu', city: 'Waterbury' }), 'https://menudeli.com/menu');
+assert.equal(g.menuLink({ name: 'DaDa Deli', menuUrl: '', city: 'Waterbury' }), 'https://www.google.com/search?q=DaDa%20Deli%20Waterbury%20menu');
+assert.equal(g.menuLink({ name: 'Plain Pizza' }), 'https://www.google.com/search?q=Plain%20Pizza%20menu');
+
 console.log('all tests passed');

@@ -78,6 +78,61 @@
       ');out center tags 400;';
   }
 
+  /* Menu links: OSM menu/website tags when present, otherwise a Google search for the menu. */
+  function normalizeUrl(value) {
+    if (value == null) return '';
+    var v = String(value).trim().split(/[;\s]+/)[0];
+    if (!v) return '';
+    if (/^http:\/\//i.test(v)) v = 'https://' + v.slice(7);
+    if (!/^https:\/\//i.test(v)) {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(v)) return '';
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+([\/?#].*)?$/i.test(v)) return '';
+      v = 'https://' + v;
+    }
+    var host = v.slice(8).split(/[\/?#]/)[0];
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/i.test(host)) return '';
+    return v;
+  }
+
+  function menuUrlFromTags(tags) {
+    var keys = ['website:menu', 'menu', 'website', 'contact:website', 'url'];
+    for (var i = 0; i < keys.length; i += 1) {
+      var u = normalizeUrl(tags[keys[i]]);
+      if (u) return u;
+    }
+    return '';
+  }
+
+  var US_STATES = /^(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia|[A-Z]{2})$/i;
+  var STREETISH = /\d|\b(street|st|road|rd|avenue|ave|drive|dr|boulevard|blvd|lane|ln|highway|hwy|route|rte|turnpike|pike|way|court|ct|plaza|circle|terrace|parkway|pkwy)\b\.?/i;
+
+  /* Nominatim display_name: "Name, road, town, county, state, postcode, country". */
+  function cityFromDisplayName(display) {
+    if (!display) return '';
+    var parts = String(display).split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    var stateAt = -1;
+    for (var i = 1; i < parts.length; i += 1) {
+      if (US_STATES.test(parts[i])) { stateAt = i; break; }
+    }
+    if (stateAt > 1) {
+      for (var j = stateAt - 1; j >= 1; j -= 1) {
+        var c = parts[j];
+        if (/county$|planning region$|township$/i.test(c)) continue;
+        if (/^\d{5}/.test(c)) continue;
+        return c.replace(/^town of /i, '');
+      }
+    }
+    return '';
+  }
+
+  function menuLink(place) {
+    place = place || {};
+    var direct = normalizeUrl(place.menuUrl);
+    if (direct) return direct;
+    var q = (place.name || '') + (place.city ? ' ' + place.city : '') + ' menu';
+    return 'https://www.google.com/search?q=' + encodeURIComponent(q.trim());
+  }
+
   var FALLBACK_NAME = { gas: 'Gas station', pizza: 'Pizza', deli: 'Deli', grocery: 'Grocery' };
 
   function parseOverpass(json) {
@@ -93,7 +148,7 @@
       if (!cats.length) return;
       var name = tags.name || tags.brand || tags.operator || '';
       if (!name) name = FALLBACK_NAME[cats[0]];
-      out.push({ name: name, lat: lat, lon: lon, cats: cats });
+      out.push({ name: name, lat: lat, lon: lon, cats: cats, menuUrl: menuUrlFromTags(tags), city: tags['addr:city'] || '' });
     });
     return out;
   }
@@ -109,7 +164,7 @@
       if (!isFinite(lat) || !isFinite(lon)) return;
       var name = item.name || (item.display_name ? String(item.display_name).split(',')[0] : '');
       if (!name || /^\d/.test(name)) name = FALLBACK_NAME[cat];
-      out.push({ name: name, lat: lat, lon: lon, cats: [NOMINATIM_CAT[cat]] });
+      out.push({ name: name, lat: lat, lon: lon, cats: [NOMINATIM_CAT[cat]], menuUrl: '', city: cityFromDisplayName(item.display_name) });
     });
     return out;
   }
@@ -125,7 +180,7 @@
         var key = cat + '|' + p.name.toLowerCase() + '|' + p.lat.toFixed(3) + ',' + p.lon.toFixed(3);
         if (seen[key]) return;
         seen[key] = true;
-        groups[cat].push({ name: p.name, lat: p.lat, lon: p.lon, miles: miles });
+        groups[cat].push({ name: p.name, lat: p.lat, lon: p.lon, miles: miles, menuUrl: p.menuUrl || '', city: p.city || '' });
       });
     });
     Object.keys(groups).forEach(function (cat) {
@@ -331,6 +386,8 @@
     driveMinutes: driveMinutes,
     formatDriveMinutes: formatDriveMinutes,
     mapsLink: mapsLink,
+    menuLink: menuLink,
+    normalizeUrl: normalizeUrl,
     classifyPlace: classifyPlace,
     buildOverpassQuery: buildOverpassQuery,
     parseOverpass: parseOverpass,
