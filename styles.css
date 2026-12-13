@@ -1210,3 +1210,68 @@ input.stat-num:focus { outline: 2px solid var(--prime); outline-offset: 2px; bor
 .sw.s3 { width: 10px; height: 10px; border-radius: 50%; background: var(--text); opacity: 0.75; }
 .chart-svg .dot-break { fill: var(--text); opacity: 0.8; stroke: var(--card2); stroke-width: 1; }
 .chart-svg .dot-lunch { fill: var(--bg); stroke: var(--text); stroke-width: 1.6; opacity: 0.9; }
+
+/* ============ v15: Nearby is a pull-down drawer (portrait); gone from the page flow ============ */
+html, body { overscroll-behavior-y: contain; }
+.near-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  border-radius: 0 0 24px 24px;
+  padding: calc(6px + var(--safe-top)) 4px 0;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35), inset 0 0 0 1px var(--line);
+  transform: translateY(-105%);
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+.near-drawer.is-drawer-open { transform: translateY(0); }
+.near-drawer.is-dragging { transition: none; }
+.near-drawer .near-toggle { cursor: default; padding-top: 4px; }
+.near-drawer .near-body { display: flex; flex-direction: column; min-height: 0; }
+.near-drawer .near-list { max-height: min(56dvh, 520px); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.near-grab { flex: none; display: flex; justify-content: center; align-items: center; height: 30px; touch-action: none; }
+.near-grab span { width: 48px; height: 5px; border-radius: 999px; background: var(--muted); opacity: 0.55; }
+.near-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(4, 10, 18, 0.45);
+}
+.near-backdrop[hidden] { display: none; }
+html.near-drawer-open, html.near-drawer-open body { overflow: hidden; }
+/* freeze the page exactly where it was while the drawer is open */
+html.near-lock body { position: fixed; left: 0; right: 0; width: 100%; }
+
+/* tiny pull hint: a short hairline that slides down while pulling */
+.near-hint {
+  position: fixed;
+  top: calc(var(--safe-top) - 6px);
+  left: 50%;
+  z-index: 58;
+  width: 44px;
+  height: 4px;
+  margin-left: -22px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.near-hint span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--muted); opacity: 0.6; }
+.near-hint.is-pulling { opacity: 1; }
+.near-hint.is-ready span { background: var(--prime); opacity: 1; }
+
+/* landscape Drive Mode: no drawer, no hint, ever */
+@media (orientation: landscape) and (min-width: 640px) {
+  .near-drawer, .near-backdrop, .near-hint { display: none !important; }
+}
+.near-drawer { touch-action: none; }
+.near-drawer .near-list { touch-action: pan-y; }

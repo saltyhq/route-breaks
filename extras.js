@@ -48,8 +48,9 @@
 
   /* ---------- location ---------- */
 
-  function getPosition() {
-    if (posPromise) return posPromise;
+  function getPosition(fresh) {
+    if (posPromise && !fresh) return posPromise;
+    if (fresh) posPromise = null;
     posPromise = new Promise(function (resolve) {
       if (!navigator.geolocation) {
         posState = 'unavailable';
@@ -64,7 +65,7 @@
       }, function (err) {
         posState = err && err.code === 1 ? 'denied' : 'unavailable';
         resolve(null);
-      }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 });
+      }, { enableHighAccuracy: Boolean(fresh), timeout: 12000, maximumAge: fresh ? 0 : 60000 });
     }).then(function (p) {
       posPromise = null;
       return p;
@@ -179,7 +180,7 @@
   function loadNearby(force) {
     if (near.loading) return;
     var online = navigator.onLine !== false;
-    getPosition().then(function (p) {
+    getPosition(force).then(function (p) {
       if (!p) {
         near.status = posState === 'denied' ? 'Location is off. Allow it in Settings > Safari.' : 'No location yet.';
         renderNearby();
@@ -214,20 +215,205 @@
     });
   }
 
+  /* The Nearby drawer: hidden above the top edge; pulled down from the top of the page in portrait. */
+  var drawer = { open: false, drag: false };
+
+  function isDriveMode() {
+    return window.matchMedia('(orientation: landscape) and (min-width: 640px)').matches;
+  }
+
   function setNearOpen(open, auto) {
-    near.open = open;
-    near.auto = Boolean(open && auto);
+    if (open && isDriveMode()) open = false;
+    if (open && !near.open) {
+      drawer.savedY = window.scrollY;
+      document.body.style.top = -drawer.savedY + 'px';
+    }
+    if (!open && near.open) {
+      drawer.guard = true; /* swallow the rest of the closing swipe so the page doesn't scroll */
+      [0, 80, 200, 400].forEach(function (ms) {
+        window.setTimeout(function () {
+          if (!near.open && drawer.savedY != null && Math.abs(window.scrollY - drawer.savedY) > 0) window.scrollTo(0, drawer.savedY);
+        }, ms);
+      });
+      window.setTimeout(function () {
+        drawer.guard = false;
+        if (drawer.savedY != null && Math.abs(window.scrollY - drawer.savedY) > 0) window.scrollTo(0, drawer.savedY);
+      }, 450);
+    }
+    near.open = Boolean(open);
+    near.auto = false;
+    drawer.open = near.open;
+    var panel = nearEls.panel;
+    if (panel) {
+      panel.style.transform = '';
+      panel.classList.remove('is-dragging');
+      panel.classList.toggle('is-drawer-open', near.open);
+      panel.setAttribute('aria-hidden', near.open ? 'false' : 'true');
+    }
+    if (nearEls.backdrop) nearEls.backdrop.hidden = !near.open;
+    if (nearEls.hint) {
+      nearEls.hint.style.transform = '';
+      nearEls.hint.classList.remove('is-pulling');
+    }
+    document.documentElement.classList.toggle('near-drawer-open', near.open);
+    if (near.open) document.documentElement.classList.add('near-lock');
+    if (!near.open && drawer.savedY != null) {
+      window.scrollTo(0, drawer.savedY);
+      /* keep the page frozen until the closing swipe (and its momentum) is over */
+      window.clearTimeout(drawer.unlockTimer);
+      drawer.unlockTimer = window.setTimeout(unlockPage, 700);
+    }
     renderNearby();
-    if (open) loadNearby(false);
+  }
+
+  function unlockPage() {
+    if (near.open || drawer.touching) return;
+    document.documentElement.classList.remove('near-lock');
+    document.body.style.top = '';
+    if (drawer.savedY != null && Math.abs(window.scrollY - drawer.savedY) > 0) window.scrollTo(0, drawer.savedY);
+  }
+
+  function openDrawerFresh() {
+    setNearOpen(true, false);
+    loadNearby(true);
+  }
+
+  var PULL_OPEN_PX = 60;
+  var SWIPE_CLOSE_PX = 50;
+
+  function initDrawerGestures() {
+    var panel = nearEls.panel;
+    nearEls.backdrop = $('near-backdrop');
+    nearEls.hint = $('near-hint');
+    var pull = null;   /* pull-down from the top of the page */
+    var swipe = null;  /* swipe-up inside the open drawer */
+
+    function pullOffset(dy) {
+      /* elastic: follows the finger, easing off as it goes further */
+      return Math.max(0, dy) * 0.9 / (1 + Math.max(0, dy) / 600);
+    }
+
+    document.addEventListener('touchstart', function () {
+      drawer.touching = true;
+      if (!near.open && document.documentElement.classList.contains('near-lock')) {
+        window.clearTimeout(drawer.unlockTimer);
+        unlockPage();
+      }
+    }, { passive: true, capture: true });
+    document.addEventListener('touchend', function () {
+      drawer.touching = false;
+      if (!near.open && document.documentElement.classList.contains('near-lock')) {
+        window.clearTimeout(drawer.unlockTimer);
+        drawer.unlockTimer = window.setTimeout(unlockPage, 350);
+      }
+    }, { passive: true });
+    document.addEventListener('touchstart', function (ev) {
+      pull = null;
+      if (drawer.open || isDriveMode() || ev.touches.length !== 1) return;
+      if (window.scrollY > 2) return;
+      pull = { y: ev.touches[0].clientY, x: ev.touches[0].clientX, active: false };
+    }, { passive: true });
+
+    document.addEventListener('touchmove', function (ev) {
+      if (!pull || ev.touches.length !== 1) return;
+      var dy = ev.touches[0].clientY - pull.y;
+      var dx = ev.touches[0].clientX - pull.x;
+      if (!pull.active) {
+        if (dy < 6 || Math.abs(dx) > Math.abs(dy)) { if (dy < -4) pull = null; return; }
+        if (window.scrollY > 2 || isDriveMode()) { pull = null; return; }
+        pull.active = true;
+        panel.classList.add('is-dragging');
+      }
+      if (ev.cancelable) ev.preventDefault();
+      var off = pullOffset(dy);
+      pull.off = off;
+      var h = panel.offsetHeight || 400;
+      panel.style.transform = 'translateY(' + Math.min(0, -h + off) + 'px)';
+      if (nearEls.hint) {
+        nearEls.hint.classList.add('is-pulling');
+        nearEls.hint.style.transform = 'translateY(' + Math.min(off * 0.5, 34) + 'px)';
+        nearEls.hint.classList.toggle('is-ready', off >= PULL_OPEN_PX);
+      }
+    }, { passive: false });
+
+    function endPull() {
+      if (!pull) return;
+      var wasActive = pull.active;
+      var off = pull.off || 0;
+      pull = null;
+      if (!wasActive) return;
+      panel.classList.remove('is-dragging');
+      if (off >= PULL_OPEN_PX) openDrawerFresh();
+      else setNearOpen(false, false);
+    }
+    /* iOS ignores preventDefault on touchmove while the page is already scrolling; block it directly. */
+    document.addEventListener('touchmove', function (ev) {
+      if ((drawer.open || drawer.guard) && ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+    document.addEventListener('touchend', function () {
+      if (!drawer.guard) return;
+      window.setTimeout(function () {
+        drawer.guard = false;
+        if (drawer.savedY != null && Math.abs(window.scrollY - drawer.savedY) > 0) window.scrollTo(0, drawer.savedY);
+      }, 60);
+    }, { passive: true });
+    document.addEventListener('touchend', endPull, { passive: true });
+    document.addEventListener('touchcancel', endPull, { passive: true });
+
+    /* swipe up on the open drawer (or its grab handle) to close it */
+    panel.addEventListener('touchstart', function (ev) {
+      swipe = null;
+      if (!drawer.open || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      var inList = nearEls.list.contains(ev.target);
+      swipe = { y: t.clientY, x: t.clientX, inList: inList, listTop: nearEls.list.scrollTop, lock: null };
+    }, { passive: true });
+
+    panel.addEventListener('touchmove', function (ev) {
+      if (!swipe || ev.touches.length !== 1) return;
+      var dy = ev.touches[0].clientY - swipe.y;
+      var dx = ev.touches[0].clientX - swipe.x;
+      if (swipe.lock == null) {
+        if (Math.abs(dy) < 6 && Math.abs(dx) < 6) return;
+        if (Math.abs(dx) > Math.abs(dy)) { swipe.lock = 'none'; return; }
+        /* inside a scrolled list, an upward swipe scrolls the list first */
+        if (dy < 0 && swipe.inList && nearEls.list.scrollTop > 0) { swipe.lock = 'scroll'; return; }
+        if (dy < 0 && swipe.inList && swipe.listTop > 0) { swipe.lock = 'scroll'; return; }
+        swipe.lock = dy < 0 ? 'close' : 'none';
+        if (swipe.lock === 'close') panel.classList.add('is-dragging');
+      }
+      if (swipe.lock !== 'close') return;
+      if (ev.cancelable) ev.preventDefault();
+      swipe.dy = dy;
+      panel.style.transform = 'translateY(' + Math.min(0, dy) + 'px)';
+    }, { passive: false });
+
+    function endSwipe() {
+      if (!swipe) return;
+      var lock = swipe.lock;
+      var dy = swipe.dy || 0;
+      swipe = null;
+      if (lock !== 'close') return;
+      panel.classList.remove('is-dragging');
+      if (-dy >= SWIPE_CLOSE_PX) setNearOpen(false, false);
+      else { panel.style.transform = ''; }
+    }
+    panel.addEventListener('touchend', endSwipe, { passive: true });
+    panel.addEventListener('touchcancel', endSwipe, { passive: true });
+
+    if (nearEls.backdrop) nearEls.backdrop.addEventListener('click', function () { setNearOpen(false, false); });
+    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && drawer.open) setNearOpen(false, false); });
+    var dm = window.matchMedia('(orientation: landscape) and (min-width: 640px)');
+    var onTurn = function () { if (dm.matches && drawer.open) setNearOpen(false, false); pull = null; };
+    if (dm.addEventListener) dm.addEventListener('change', onTurn);
+    else if (dm.addListener) dm.addListener(onTurn);
   }
 
   var MENU_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v6a2.5 2.5 0 0 0 5 0V3"/><path d="M7.5 3v18"/><path d="M17.5 3c-1.7 1.2-2.5 3.4-2.5 6 0 2 1 3.2 2.5 3.5V21"/><path d="M17.5 3v18"/></svg>';
 
   function renderNearby() {
     var el = nearEls;
-    el.body.hidden = !near.open;
-    el.refresh.hidden = !near.open;
-    el.btn.setAttribute('aria-expanded', near.open ? 'true' : 'false');
+    el.refresh.hidden = false;
     el.panel.classList.toggle('is-open', near.open);
     el.panel.classList.toggle('is-hot', near.autoIndex != null);
     var head = 'Nearby';
@@ -305,7 +491,7 @@
     nearEls.refresh = $('near-refresh');
     nearEls.list = $('near-list');
     nearEls.status = $('near-status');
-    near.open = panelOpen('nearby', false);
+    near.open = false;
     nearEls.tabs = Array.prototype.slice.call(document.querySelectorAll('#near-tabs [data-cat]'));
     nearEls.tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
@@ -313,16 +499,8 @@
         renderNearby();
       });
     });
-    nearEls.btn.addEventListener('click', function () {
-      if (near.open) {
-        setNearOpen(false, false);
-        savePanel('nearby', false);
-      } else {
-        setNearOpen(true, false);
-        savePanel('nearby', true);
-        loadNearby(false);
-      }
-    });
+    initDrawerGestures();
+    setNearOpen(false, false);
     $('near-refresh').addEventListener('click', function () { loadNearby(true); });
     window.setInterval(function () {
       if (document.visibilityState === 'visible') loadNearby(true);
@@ -339,18 +517,7 @@
     if (!nearEls.panel) return;
     var win = BP.preBreakWindow(plan, minutes);
     near.winMinutes = win ? win.minutes : null;
-    if (win && win.index !== near.autoIndex) {
-      near.autoIndex = win.index;
-      setNearOpen(true, true);
-      return;
-    }
-    if (!win && near.autoIndex != null) {
-      near.autoIndex = null;
-      if (near.auto) {
-        setNearOpen(false, false);
-        return;
-      }
-    }
+    near.autoIndex = win ? win.index : null;
     renderNearby();
     if (document.visibilityState === 'visible') loadNearby(false);
   }
