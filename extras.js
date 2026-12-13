@@ -223,7 +223,6 @@
   }
 
   function setNearOpen(open, auto) {
-    if (open && isDriveMode()) open = false;
     if (open && !near.open) {
       drawer.savedY = window.scrollY;
       document.body.style.top = -drawer.savedY + 'px';
@@ -251,11 +250,19 @@
       panel.setAttribute('aria-hidden', near.open ? 'false' : 'true');
     }
     if (nearEls.backdrop) nearEls.backdrop.hidden = !near.open;
-    if (nearEls.hint) {
-      nearEls.hint.style.transform = '';
-      nearEls.hint.classList.remove('is-pulling');
-    }
     document.documentElement.classList.toggle('near-drawer-open', near.open);
+    if (panel) {
+      panel.style.clipPath = '';
+      panel.classList.remove('is-pulling');
+    }
+    window.clearInterval(drawer.refreshTimer);
+    drawer.refreshTimer = null;
+    if (near.open) {
+      drawer.refreshTimer = window.setInterval(function () {
+        if (near.open && document.visibilityState === 'visible') loadNearby(true);
+      }, 120000);
+    }
+    updateSpin();
     if (near.open) document.documentElement.classList.add('near-lock');
     if (!near.open && drawer.savedY != null) {
       window.scrollTo(0, drawer.savedY);
@@ -278,13 +285,44 @@
     loadNearby(true);
   }
 
-  var PULL_OPEN_PX = 60;
+  /* Deliberate pull: about 1.5 inches (230 CSS px) in portrait; less on a short landscape screen. */
+  function pullThreshold() {
+    if (isDriveMode()) return Math.min(230, Math.round(window.innerHeight * 0.42));
+    return 230;
+  }
+
+  var SPIN_C = 2 * Math.PI * 14;
+
+  function setSpin(progress, spinning) {
+    var box = nearEls.spin;
+    if (!box) return;
+    var p = Math.max(0, Math.min(1, progress));
+    box.style.opacity = spinning ? '1' : String(Math.min(1, p * 1.6));
+    box.style.transform = 'translateX(-50%) scale(' + (0.35 + 0.65 * p) + ') rotate(' + Math.round(p * 270) + 'deg)';
+    box.classList.toggle('is-spinning', Boolean(spinning));
+    if (nearEls.arc) nearEls.arc.style.strokeDashoffset = String(SPIN_C * (1 - (spinning ? 0.75 : p)));
+  }
+
+  function updateSpin() {
+    if (near.open && near.loading) setSpin(1, true);
+    else if (near.open) setSpin(0, false);
+    else if (!drawer.pulling) setSpin(0, false);
+  }
+
+  function setReveal(px) {
+    var panel = nearEls.panel;
+    var h = window.innerHeight;
+    panel.style.clipPath = 'inset(0 0 ' + Math.max(0, h - px) + 'px 0)';
+  }
   var SWIPE_CLOSE_PX = 50;
 
   function initDrawerGestures() {
     var panel = nearEls.panel;
     nearEls.backdrop = $('near-backdrop');
-    nearEls.hint = $('near-hint');
+    nearEls.spin = $('near-pull-spin');
+    nearEls.arc = $('nps-arc');
+    nearEls.chip = $('near-chip');
+    if (nearEls.arc) nearEls.arc.style.strokeDasharray = String(SPIN_C);
     var pull = null;   /* pull-down from the top of the page */
     var swipe = null;  /* swipe-up inside the open drawer */
 
@@ -309,7 +347,7 @@
     }, { passive: true });
     document.addEventListener('touchstart', function (ev) {
       pull = null;
-      if (drawer.open || isDriveMode() || ev.touches.length !== 1) return;
+      if (drawer.open || ev.touches.length !== 1) return;
       if (window.scrollY > 2) return;
       pull = { y: ev.touches[0].clientY, x: ev.touches[0].clientX, active: false };
     }, { passive: true });
@@ -320,30 +358,32 @@
       var dx = ev.touches[0].clientX - pull.x;
       if (!pull.active) {
         if (dy < 6 || Math.abs(dx) > Math.abs(dy)) { if (dy < -4) pull = null; return; }
-        if (window.scrollY > 2 || isDriveMode()) { pull = null; return; }
+        if (window.scrollY > 2) { pull = null; return; }
         pull.active = true;
-        panel.classList.add('is-dragging');
+        drawer.pulling = true;
+        panel.classList.add('is-dragging', 'is-pulling');
+        panel.style.transform = 'none';
       }
       if (ev.cancelable) ev.preventDefault();
-      var off = pullOffset(dy);
-      pull.off = off;
-      var h = panel.offsetHeight || 400;
-      panel.style.transform = 'translateY(' + Math.min(0, -h + off) + 'px)';
-      if (nearEls.hint) {
-        nearEls.hint.classList.add('is-pulling');
-        nearEls.hint.style.transform = 'translateY(' + Math.min(off * 0.5, 34) + 'px)';
-        nearEls.hint.classList.toggle('is-ready', off >= PULL_OPEN_PX);
-      }
+      pull.dy = Math.max(0, dy);
+      var th = pullThreshold();
+      var prog = Math.min(1, pull.dy / th);
+      /* the reveal follows the finger down the screen; past the threshold it covers everything */
+      var reveal = Math.min(window.innerHeight, (pull.dy / th) * window.innerHeight);
+      setReveal(reveal);
+      pull.prog = prog;
+      setSpin(prog, false);
     }, { passive: false });
 
     function endPull() {
       if (!pull) return;
       var wasActive = pull.active;
-      var off = pull.off || 0;
+      var pulled = pull.dy || 0;
       pull = null;
       if (!wasActive) return;
       panel.classList.remove('is-dragging');
-      if (off >= PULL_OPEN_PX) openDrawerFresh();
+      drawer.pulling = false;
+      if (pulled >= pullThreshold()) openDrawerFresh();
       else setNearOpen(false, false);
     }
     /* iOS ignores preventDefault on touchmove while the page is already scrolling; block it directly. */
@@ -385,7 +425,7 @@
       if (swipe.lock !== 'close') return;
       if (ev.cancelable) ev.preventDefault();
       swipe.dy = dy;
-      panel.style.transform = 'translateY(' + Math.min(0, dy) + 'px)';
+      setReveal(Math.max(0, window.innerHeight + dy));
     }, { passive: false });
 
     function endSwipe() {
@@ -396,20 +436,59 @@
       if (lock !== 'close') return;
       panel.classList.remove('is-dragging');
       if (-dy >= SWIPE_CLOSE_PX) setNearOpen(false, false);
-      else { panel.style.transform = ''; }
+      else { panel.style.clipPath = ''; }
     }
     panel.addEventListener('touchend', endSwipe, { passive: true });
     panel.addEventListener('touchcancel', endSwipe, { passive: true });
 
     if (nearEls.backdrop) nearEls.backdrop.addEventListener('click', function () { setNearOpen(false, false); });
+    var grab = $('near-grab');
+    if (grab) grab.addEventListener('click', function () { if (drawer.open) setNearOpen(false, false); });
     document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && drawer.open) setNearOpen(false, false); });
     var dm = window.matchMedia('(orientation: landscape) and (min-width: 640px)');
-    var onTurn = function () { if (dm.matches && drawer.open) setNearOpen(false, false); pull = null; };
+    var onTurn = function () { pull = null; };
     if (dm.addEventListener) dm.addEventListener('change', onTurn);
     else if (dm.addListener) dm.addListener(onTurn);
   }
 
   var MENU_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v6a2.5 2.5 0 0 0 5 0V3"/><path d="M7.5 3v18"/><path d="M17.5 3c-1.7 1.2-2.5 3.4-2.5 6 0 2 1 3.2 2.5 3.5V21"/><path d="M17.5 3v18"/></svg>';
+
+  /* Small chip: stops left until the next break, same math as the To go box. */
+  function renderChip() {
+    var chip = nearEls.chip;
+    if (!chip) return;
+    var text = '';
+    try {
+      var plan = BP.buildPlan(chipInput());
+      if (plan) {
+        var target = BP.nextTarget(plan, chipMinutes());
+        var ev = target.event;
+        var doneEl = document.getElementById('current-stop');
+        var done = doneEl && doneEl.value !== '' ? Number(doneEl.value) || 0 : 0;
+        if (target.phase === 'done' || (ev.kind === 'end' && plan.breaks.length && plan.breaks[plan.breaks.length - 1].atMinutes <= target.now)) text = 'All breaks done';
+        else if (ev.kind === 'end') text = 'All breaks done';
+        else text = Math.max(0, ev.afterStop - done) + ' to Break ' + ev.index;
+      }
+    } catch (err) { text = ''; }
+    chip.textContent = text;
+    chip.hidden = !text;
+  }
+
+  function chipInput() {
+    var raw = null;
+    try { raw = JSON.parse(localStorage.getItem('route-breaks.v1')); } catch (err) { raw = null; }
+    if (!raw || raw.stops == null || raw.startMinutes == null) return null;
+    return { stops: raw.stops, startMinutes: raw.startMinutes, shiftHours: raw.shiftHours, firstStopOffsetMinutes: raw.delayMinutes };
+  }
+
+  function chipMinutes() {
+    var q = null;
+    try { q = new URLSearchParams(window.location.search).get('at'); } catch (err) { q = null; }
+    var t = q ? BP.parseTimeToken(q) : null;
+    if (t != null) return t;
+    var d = new Date();
+    return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+  }
 
   function renderNearby() {
     var el = nearEls;
@@ -424,6 +503,8 @@
     var upd = near.data ? updatedLabel(near.data.at) : '';
     if (upd && near.data.routed === false) upd += ' · est.';
     el.sub.textContent = upd || 'Food · gas · grocery';
+    renderChip();
+    updateSpin();
     if (!near.open) return;
     var groups = near.data && near.data.groups;
     var cats = CATS;
