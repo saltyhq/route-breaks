@@ -1234,6 +1234,12 @@ html, body { overscroll-behavior-y: contain; }
   will-change: transform;
 }
 .near-drawer.is-drawer-open { transform: translateY(0); }
+/* fully invisible while closed and not being pulled: no edge, no shadow, no hint */
+.near-drawer:not(.is-drawer-open):not(.is-dragging) {
+  transform: translateY(calc(-100% - 60px));
+  visibility: hidden;
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.28s;
+}
 .near-drawer.is-dragging { transition: none; }
 .near-drawer .near-toggle { cursor: default; padding-top: 4px; }
 .near-drawer .near-body { display: flex; flex-direction: column; min-height: 0; }
