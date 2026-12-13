@@ -18,6 +18,48 @@
     return typeof n === 'number' && isFinite(n) && Math.floor(n) === n && n >= 0 && n <= (max || 99999);
   }
 
+  /* A logged break: { type: 15 | 30, start: ms, end: ms }. */
+  function cleanBreaks(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    list.forEach(function (b) {
+      if (!b || typeof b !== 'object') return;
+      var type = Number(b.type);
+      if (type !== 15 && type !== 30) return;
+      if (typeof b.start !== 'number' || !isFinite(b.start) || b.start <= 0) return;
+      if (typeof b.end !== 'number' || !isFinite(b.end) || b.end < b.start) return;
+      out.push({ type: type, start: Math.round(b.start), end: Math.round(b.end) });
+    });
+    out.sort(function (a, b) { return a.start - b.start; });
+    return out.slice(0, 20);
+  }
+
+  function breakMinutes(b) {
+    return Math.max(0, Math.round((b.end - b.start) / 60000));
+  }
+
+  function breakSummary(entry) {
+    var list = (entry && entry.breaks) || [];
+    var mins = 0;
+    list.forEach(function (b) { mins += breakMinutes(b); });
+    return { count: list.length, minutes: mins };
+  }
+
+  function clockOf(ms) {
+    var d = new Date(ms);
+    var h = d.getHours();
+    var m = d.getMinutes();
+    var h12 = h % 12;
+    if (h12 === 0) h12 = 12;
+    return h12 + ':' + (m < 10 ? '0' + m : String(m)) + (h >= 12 ? 'p' : 'a');
+  }
+
+  /* "15m 10:32a · 30m 2:58p" */
+  function breaksText(entry) {
+    var list = (entry && entry.breaks) || [];
+    return list.map(function (b) { return b.type + 'm ' + clockOf(b.start); }).join(' · ');
+  }
+
   function cleanEntry(e) {
     if (!e || typeof e !== 'object' || !DATE_RE.test(String(e.date))) return null;
     if (!isCount(e.stops) || e.stops < 1) return null;
@@ -27,7 +69,8 @@
       packages: isCount(e.packages) ? e.packages : null,
       done: isCount(e.done) ? Math.min(e.done, e.stops) : 0,
       startMinutes: isCount(e.startMinutes, 1439) ? e.startMinutes : null,
-      shiftMinutes: isCount(e.shiftMinutes, 1440) ? e.shiftMinutes : null
+      shiftMinutes: isCount(e.shiftMinutes, 1440) ? e.shiftMinutes : null,
+      breaks: cleanBreaks(e.breaks)
     };
   }
 
@@ -53,8 +96,11 @@
     var list = sanitize(history);
     if (!c) return list;
     var i;
+    /* Callers that don't pass breaks (stops/packages logging, edits) keep the logged breaks. */
+    var keepBreaks = !(entry && Array.isArray(entry.breaks));
     for (i = 0; i < list.length; i += 1) {
       if (list[i].date === c.date) {
+        if (keepBreaks) c.breaks = list[i].breaks;
         list[i] = c;
         return list;
       }
@@ -73,6 +119,9 @@
 
   function summarize(history) {
     var list = sanitize(history);
+    var breakTotal = 0;
+    var breakMins = 0;
+    list.forEach(function (e) { var b = breakSummary(e); breakTotal += b.count; breakMins += b.minutes; });
     var withPk = list.filter(function (e) { return e.packages != null; });
     var pkTotal = sum(withPk, 'packages');
     var pkStops = sum(withPk, 'stops');
@@ -80,7 +129,10 @@
       shifts: list.length,
       avgStops: list.length ? Math.round(sum(list, 'stops') / list.length) : null,
       avgPackages: withPk.length ? Math.round(pkTotal / withPk.length) : null,
-      packagesPerStop: pkStops ? Math.round((pkTotal / pkStops) * 10) / 10 : null
+      packagesPerStop: pkStops ? Math.round((pkTotal / pkStops) * 10) / 10 : null,
+      totalBreaks: breakTotal,
+      avgBreaks: list.length ? Math.round((breakTotal / list.length) * 10) / 10 : null,
+      avgBreakMinutes: breakTotal ? Math.round(breakMins / breakTotal) : null
     };
   }
 
@@ -105,7 +157,7 @@
     var list = sanitize(history).slice(-(n || 14));
     var W = w || 320;
     var H = h || 150;
-    var pad = { l: 30, r: 6, t: 8, b: 22 };
+    var pad = { l: 30, r: 6, t: 8, b: 40 };
     var plotW = W - pad.l - pad.r;
     var plotH = H - pad.t - pad.b;
     var top = 0;
@@ -126,7 +178,10 @@
     }
     var groups = list.map(function (e, i) {
       var cx = pad.l + slot * (i + 0.5);
-      return { date: e.date, label: shortDate(e.date), cx: round(cx), stops: bar(cx, e.stops, -1), packages: bar(cx, e.packages, 1) };
+      var dots = (e.breaks || []).map(function (b, k) {
+        return { x: round(cx), y: round(pad.t + plotH + 5 + k * 5), type: b.type, minutes: breakMinutes(b) };
+      });
+      return { date: e.date, label: shortDate(e.date), cx: round(cx), stops: bar(cx, e.stops, -1), packages: bar(cx, e.packages, 1), breaks: dots };
     });
     var every = list.length <= 7 ? 1 : list.length <= 14 ? 2 : Math.ceil(list.length / 6);
     var xlabels = [];
@@ -144,7 +199,7 @@
   /* Markup for the chart. Colours come from CSS classes, so day and night themes both work. */
   function chartSvg(model) {
     var m = model;
-    var out = '<svg class="chart-svg" viewBox="0 0 ' + m.w + ' ' + m.h + '" role="img" aria-label="Stops and packages for the last ' + m.count + ' shifts" preserveAspectRatio="xMidYMid meet">';
+    var out = '<svg class="chart-svg" viewBox="0 0 ' + m.w + ' ' + m.h + '" role="img" aria-label="Stops, packages and breaks for the last ' + m.count + ' shifts" preserveAspectRatio="xMidYMid meet">';
     m.ticks.forEach(function (t) {
       out += '<line class="grid" x1="' + m.pad.l + '" x2="' + (m.w - m.pad.r) + '" y1="' + t.y + '" y2="' + t.y + '"/>';
       out += '<text class="ytick" x="' + (m.pad.l - 4) + '" y="' + (t.y + 3) + '" text-anchor="end">' + t.label + '</text>';
@@ -152,6 +207,11 @@
     m.groups.forEach(function (g) {
       if (g.stops && g.stops.h > 0) out += '<rect class="bar-stops" rx="1.5" x="' + g.stops.x + '" y="' + g.stops.y + '" width="' + g.stops.w + '" height="' + g.stops.h + '"><title>' + g.label + ': ' + g.stops.value + ' stops</title></rect>';
       if (g.packages && g.packages.h > 0) out += '<rect class="bar-pkgs" rx="1.5" x="' + g.packages.x + '" y="' + g.packages.y + '" width="' + g.packages.w + '" height="' + g.packages.h + '"><title>' + g.label + ': ' + g.packages.value + ' packages</title></rect>';
+    });
+    m.groups.forEach(function (g) {
+      g.breaks.forEach(function (d) {
+        out += '<circle class="' + (d.type === 30 ? 'dot-lunch' : 'dot-break') + '" cx="' + d.x + '" cy="' + d.y + '" r="2.4"><title>' + g.label + ': ' + d.type + ' min break, ' + d.minutes + ' min taken</title></circle>';
+      });
     });
     m.xlabels.forEach(function (l) {
       out += '<text class="xtick" x="' + l.x + '" y="' + (m.h - 6) + '" text-anchor="middle">' + l.text + '</text>';
@@ -168,6 +228,9 @@
     shortDate: shortDate,
     niceMax: niceMax,
     chartModel: chartModel,
-    chartSvg: chartSvg
+    chartSvg: chartSvg,
+    cleanBreaks: cleanBreaks,
+    breakSummary: breakSummary,
+    breaksText: breaksText
   };
 });

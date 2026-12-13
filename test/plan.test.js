@@ -150,19 +150,21 @@ assert.equal(peak.shiftHours, 12);
 assert.equal(peak.firstStopOffsetMinutes, 45);
 assert.equal(peak.firstStopMinutes, at(8, 15));
 assert.equal(peak.endMinutes, at(19, 30));
-assert.equal(peak.segmentMinutes, 168.75);
-assert.deepEqual(peak.breaks.map(function (b) { return plan.formatClock(b.atMinutes).text; }), ['11:04 AM', '1:53 PM', '4:41 PM']);
-assert.deepEqual(peak.breaks.map(function (b) { return b.afterStop; }), [50, 100, 150]);
-/* breaks are equally spaced from the first stop to the end of the shift */
+assert.equal(peak.segmentMinutes, 135);
+assert.deepEqual(peak.breaks.map(function (b) { return plan.formatClock(b.atMinutes).text; }), ['10:30 AM', '12:45 PM', '3:00 PM']);
+assert.deepEqual(peak.breaks.map(function (b) { return b.afterStop; }), [40, 80, 120]);
+assert.deepEqual(peak.breaks.map(function (b) { return b.kindMin; }), [15, 15, 30]);
+/* Break 3 is 7.5 h after the start; Breaks 1 and 2 split the time from the first stop to Break 3 evenly */
 assert.ok(Math.abs(peak.breaks[1].atMinutes - peak.breaks[0].atMinutes - peak.segmentMinutes) <= 0.5);
-assert.ok(Math.abs(peak.endMinutes - peak.breaks[2].atMinutes - peak.segmentMinutes) <= 0.5);
+assert.equal(peak.breaks[2].atMinutes, peak.startMinutes + 450);
+assert.ok(Math.abs(peak.breaks[2].atMinutes - peak.breaks[1].atMinutes - peak.segmentMinutes) <= 0.5);
 assert.ok(Math.abs(peak.breaks[0].atMinutes - peak.firstStopMinutes - peak.segmentMinutes) <= 0.5);
 /* adjustable: 60 min delay with an 11h shift, and 30 min with 10h */
 var p60 = plan.buildPlan({ stops: 200, startMinutes: at(7, 30), shiftHours: 11, firstStopOffsetMinutes: 60 });
-assert.equal(p60.segmentMinutes, 150);
-assert.deepEqual(p60.breaks.map(function (b) { return plan.formatClock(b.atMinutes).text; }), ['11:00 AM', '1:30 PM', '4:00 PM']);
+assert.equal(p60.segmentMinutes, 130);
+assert.deepEqual(p60.breaks.map(function (b) { return plan.formatClock(b.atMinutes).text; }), ['10:40 AM', '12:50 PM', '3:00 PM']);
 var p30 = plan.buildPlan({ stops: 200, startMinutes: at(7, 30), shiftHours: 10, firstStopOffsetMinutes: 30 });
-assert.equal(p30.segmentMinutes, 142.5);
+assert.equal(p30.segmentMinutes, 140);
 assert.equal(plan.buildPlan({ stops: 200, startMinutes: at(7, 30), firstStopOffsetMinutes: 500 }), null);
 assert.equal(plan.buildPlan({ stops: 200, startMinutes: at(7, 30), firstStopOffsetMinutes: -5 }), null);
 /* no stops expected before the first stop; pace runs from the first stop */
@@ -170,9 +172,9 @@ assert.equal(plan.expectedStop(peak, at(8, 0)), 0);
 assert.equal(plan.expectedStop(peak, at(8, 15) + 337.5), 100);
 assert.equal(plan.expectedStop(peak, at(19, 30)), 200);
 /* pre-break window follows the shifted breaks */
-assert.equal(plan.preBreakWindow(peak, at(10, 33)), null);
-assert.equal(plan.preBreakWindow(peak, at(10, 34)).index, 1);
-assert.equal(plan.preBreakWindow(peak, at(10, 34)).minutes, 30);
+assert.equal(plan.preBreakWindow(peak, at(9, 59)), null);
+assert.equal(plan.preBreakWindow(peak, at(10, 0)).index, 1);
+assert.equal(plan.preBreakWindow(peak, at(10, 0)).minutes, 30);
 
 /* --- 30-minute pre-break window --- */
 var g = require('../geo.js');
@@ -462,7 +464,7 @@ assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v13/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v14/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -476,9 +478,9 @@ hist = st.upsert(hist, { date: '2026-12-03', stops: 160, packages: 250, done: 60
 assert.equal(hist.length, 3);
 assert.equal(hist[2].stops, 160);
 assert.equal(hist[2].packages, 250);
-assert.deepEqual(Object.keys(hist[2]).sort(), ['date', 'done', 'packages', 'shiftMinutes', 'startMinutes', 'stops']);
-assert.deepEqual(st.summarize(hist), { shifts: 3, avgStops: 180, avgPackages: 310, packagesPerStop: 1.7 });
-assert.deepEqual(st.summarize([]), { shifts: 0, avgStops: null, avgPackages: null, packagesPerStop: null });
+assert.deepEqual(Object.keys(hist[2]).sort(), ['breaks', 'date', 'done', 'packages', 'shiftMinutes', 'startMinutes', 'stops']);
+assert.deepEqual(st.summarize(hist), { shifts: 3, avgStops: 180, avgPackages: 310, packagesPerStop: 1.7, totalBreaks: 0, avgBreaks: 0, avgBreakMinutes: null });
+assert.deepEqual(st.summarize([]), { shifts: 0, avgStops: null, avgPackages: null, packagesPerStop: null, totalBreaks: 0, avgBreaks: null, avgBreakMinutes: null });
 assert.equal(st.remove(hist, '2026-12-02').length, 2);
 assert.equal(st.upsert(hist, { date: 'nope', stops: 5 }).length, 3);
 assert.equal(st.upsert(hist, { date: '2026-12-09', stops: 0 }).length, 3);
@@ -515,5 +517,36 @@ var appJs = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
 assert.match(appJs, /route-breaks\.history/);
 assert.match(appJs, /state\.currentStop = plan\.stops - n/);
 assert.doesNotMatch(appJs.slice(appJs.indexOf("els.clearDay.addEventListener"), appJs.indexOf("els.resetForm.addEventListener")), /HISTORY_KEY|shifts\s*=/);
+
+
+/* --- break logging in history --- */
+var t0 = new Date(2026, 11, 3, 10, 32).getTime();
+var bl = st.upsert(hist, { date: '2026-12-03', stops: 160, packages: 250, done: 60, breaks: [
+  { type: 30, start: t0 + 4 * 3600000, end: t0 + 4 * 3600000 + 31 * 60000 },
+  { type: 15, start: t0, end: t0 + 14 * 60000 },
+  { type: 20, start: t0, end: t0 + 60000 },
+  { type: 15, start: t0, end: t0 - 1 }
+] });
+assert.equal(bl[2].breaks.length, 2);
+assert.deepEqual(bl[2].breaks.map(function (b) { return b.type; }), [15, 30]);
+var bl2 = st.upsert(bl, { date: '2026-12-03', stops: 160, packages: 250, done: 90 });
+assert.equal(bl2[2].breaks.length, 2, 'logging stops keeps logged breaks');
+assert.equal(bl2[2].done, 90);
+assert.deepEqual(st.breakSummary(bl2[2]), { count: 2, minutes: 45 });
+assert.equal(st.breaksText(bl2[2]), '15m 10:32a · 30m 2:32p');
+var bs = st.summarize(bl2);
+assert.equal(bs.totalBreaks, 2);
+assert.equal(bs.avgBreakMinutes, 23);
+var bm = st.chartModel(bl2, 21);
+assert.equal(bm.groups[2].breaks.length, 2);
+assert.match(st.chartSvg(bm), /dot-lunch/);
+assert.match(st.chartSvg(bm), /dot-break/);
+/* calendar: 15 min for Breaks 1 and 2, 30 min for Break 3 */
+var icsPeak = plan.buildIcs(peak, { when: new Date(2026, 11, 5) });
+assert.match(icsPeak, /DTSTART:20261205T150000\r\nDTEND:20261205T153000/);
+assert.match(icsPeak, /DTSTART:20261205T103000\r\nDTEND:20261205T104500/);
+var htmlBL = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+assert.match(htmlBL, /id="break-log"/);
+assert.doesNotMatch(htmlBL, /7\.5|statute|Connecticut|31-51/i);
 
 console.log('all tests passed');

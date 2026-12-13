@@ -26,6 +26,7 @@
   /* Load-out and the drive to stop 1 eat the first 30–60 minutes of the shift. */
   var DEFAULT_FIRST_STOP_OFFSET = 45;
   var MINUTES_PER_DAY = 1440;
+  var LUNCH_AFTER_START_MIN = 450; /* 7.5 h after the shift start */
 
   function parseTimeToken(raw) {
     if (raw == null) return null;
@@ -112,18 +113,33 @@
     var shiftMinutes = shiftHours * 60;
     if (offset >= shiftMinutes / 2) return null;
     var firstStopMinutes = startMinutes + offset;
-    var segmentMinutes = (shiftMinutes - offset) / 4;
-    var segmentStops = Math.ceil(stops / 4);
+    var endMinutes = startMinutes + shiftMinutes;
+    /* Break 3 (the 30-min lunch) is 7.5 h after the shift start, never inside the last 2 h. */
+    var lunchMinutes = Math.min(startMinutes + LUNCH_AFTER_START_MIN, endMinutes - 120);
+    if (lunchMinutes <= firstStopMinutes + 3) lunchMinutes = firstStopMinutes + (endMinutes - firstStopMinutes) / 2;
+    /* Breaks 1 and 2 (15 min) sit evenly between the first stop and Break 3. */
+    var span = lunchMinutes - firstStopMinutes;
+    var deliveryWindow = endMinutes - firstStopMinutes;
+    var segmentMinutes = span / 3;
+    var times = [firstStopMinutes + span / 3, firstStopMinutes + (span * 2) / 3, lunchMinutes];
+    var prevStop = 0;
     var breaks = [1, 2, 3].map(function (i) {
-      var afterStop = Math.min(stops, segmentStops * i);
-      var nextStop = i < 3 ? Math.min(stops, segmentStops * (i + 1)) : stops;
+      var at = times[i - 1];
+      var share = Math.max(0, at - firstStopMinutes) / deliveryWindow;
+      var afterStop = Math.min(stops, Math.max(prevStop, Math.ceil(share * stops - 1e-9)));
+      prevStop = afterStop;
       return {
         index: i,
-        atMinutes: Math.round(firstStopMinutes + segmentMinutes * i),
+        kindMin: i === 3 ? 30 : 15,
+        atMinutes: Math.round(at),
         afterStop: afterStop,
         stopsLeft: stops - afterStop,
-        stopsToNext: nextStop - afterStop
+        stopsToNext: 0
       };
+    });
+    breaks.forEach(function (b, i) {
+      var nextStop = i < 2 ? breaks[i + 1].afterStop : stops;
+      b.stopsToNext = nextStop - b.afterStop;
     });
 
     return {
@@ -134,9 +150,10 @@
       firstStopOffsetMinutes: offset,
       firstStopMinutes: firstStopMinutes,
       segmentMinutes: segmentMinutes,
-      segmentStops: segmentStops,
+      segmentStops: breaks[0].afterStop,
       breaks: breaks,
-      endMinutes: startMinutes + shiftMinutes
+      lunchMinutes: Math.round(lunchMinutes),
+      endMinutes: endMinutes
     };
   }
 
@@ -373,7 +390,8 @@
 
     events.forEach(function (event) {
       var start = dateAtClock(when, event.atMinutes);
-      var end = new Date(start.getTime() + durationMin * 60 * 1000);
+      var thisDuration = event.kind === 'break' && event.index === 3 ? 30 : durationMin;
+      var end = new Date(start.getTime() + thisDuration * 60 * 1000);
       var summary;
       var description;
       var alarmBefore;

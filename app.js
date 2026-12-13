@@ -232,6 +232,7 @@
     renderNet();
     updateExtras();
     renderHistory();
+    renderBreakLog();
   }
 
   function renderSegs() {
@@ -334,10 +335,13 @@
   function renderPlan() {
     var plan = getPlan();
     if (!plan) {
-      els.plan.hidden = true;
+      /* After Reset a running break can still be ended from the logger. */
+      els.plan.hidden = !breakRun;
+      els.plan.classList.toggle('log-only', Boolean(breakRun));
       els.breaks.replaceChildren();
       return;
     }
+    els.plan.classList.remove('log-only');
     els.plan.hidden = false;
     var target = BP.nextTarget(plan, clockMinutes());
     els.breaks.replaceChildren();
@@ -543,6 +547,102 @@
     renderNow();
   }
 
+
+  /* ---------- break logger (portrait): tap 15m / 30m to start, tap again to end ---------- */
+
+  var BREAKLOG_KEY = 'route-breaks.breaklog';
+  var breakRun = null; /* { type, start, date } while a break is running */
+
+  function loadBreakRun() {
+    try {
+      var r = JSON.parse(localStorage.getItem(BREAKLOG_KEY));
+      if (r && (r.type === 15 || r.type === 30) && typeof r.start === 'number' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) return r;
+    } catch (err) { /* ignore */ }
+    return null;
+  }
+
+  function saveBreakRun() {
+    try {
+      if (breakRun) localStorage.setItem(BREAKLOG_KEY, JSON.stringify(breakRun));
+      else localStorage.removeItem(BREAKLOG_KEY);
+    } catch (err) { /* private mode */ }
+  }
+
+  function shiftDateForLog() {
+    return state.day || localDay(new Date());
+  }
+
+  function addBreakToHistory(date, entry) {
+    var list = RS.sanitize(shifts);
+    var found = null;
+    list.forEach(function (e) { if (e.date === date) found = e; });
+    if (found) {
+      found.breaks = RS.cleanBreaks(found.breaks.concat([entry]));
+    } else if (state.stops != null) {
+      list = RS.upsert(list, {
+        date: date, stops: state.stops, packages: state.packages,
+        done: state.currentStop == null ? 0 : state.currentStop,
+        startMinutes: state.startMinutes, shiftMinutes: Math.round(state.shiftHours * 60), breaks: [entry]
+      });
+    } else {
+      return;
+    }
+    shifts = RS.sanitize(list);
+    saveShifts();
+    renderHistory();
+  }
+
+  function finishBreak(endMs) {
+    if (!breakRun) return;
+    var end = Math.max(endMs, breakRun.start);
+    addBreakToHistory(breakRun.date, { type: breakRun.type, start: breakRun.start, end: end });
+    breakRun = null;
+    saveBreakRun();
+  }
+
+  function toggleBreak(type) {
+    var now = Date.now();
+    if (breakRun && breakRun.type === type) {
+      finishBreak(now);
+    } else {
+      if (breakRun) finishBreak(now);
+      breakRun = { type: type, start: now, date: shiftDateForLog() };
+      saveBreakRun();
+    }
+    renderBreakLog();
+  }
+
+  function renderBreakLog() {
+    var box = document.getElementById('break-log');
+    if (!box) return;
+    box.querySelectorAll('.blog-btn').forEach(function (b) {
+      var type = Number(b.getAttribute('data-type'));
+      var on = Boolean(breakRun && breakRun.type === type);
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.textContent = on ? 'End ' + type + 'm' : type + 'm';
+    });
+    var status = document.getElementById('break-log-status');
+    if (breakRun) {
+      var mins = Math.max(0, Math.floor((Date.now() - breakRun.start) / 60000));
+      status.textContent = 'On break · ' + mins + ' min';
+    } else {
+      var today = shifts.filter(function (e) { return e.date === shiftDateForLog(); })[0];
+      var bs = today ? RS.breakSummary(today) : { count: 0 };
+      status.textContent = bs.count ? bs.count + (bs.count === 1 ? ' break' : ' breaks') + ' · ' + bs.minutes + ' min' : '';
+    }
+  }
+
+  function bindBreakLog() {
+    breakRun = loadBreakRun();
+    var box = document.getElementById('break-log');
+    if (!box) return;
+    box.querySelectorAll('.blog-btn').forEach(function (b) {
+      b.addEventListener('click', function () { toggleBreak(Number(b.getAttribute('data-type'))); });
+    });
+    renderBreakLog();
+  }
+
   /* ---------- shift history (kept on this phone; Reset never clears it) ---------- */
 
   function loadShifts() {
@@ -582,7 +682,8 @@
   function renderHistory() {
     if (!els.statsPanel.open) return;
     var sum = RS.summarize(shifts);
-    var cells = [['Shifts', sum.shifts], ['Avg stops', sum.avgStops], ['Avg pkgs', sum.avgPackages], ['Pkgs / stop', sum.packagesPerStop]];
+    var cells = [['Shifts', sum.shifts], ['Avg stops', sum.avgStops], ['Avg pkgs', sum.avgPackages], ['Pkgs / stop', sum.packagesPerStop],
+      ['Breaks', sum.totalBreaks], ['Avg breaks', sum.avgBreaks]];
     els.histSummary.replaceChildren();
     cells.forEach(function (c) {
       var box = el('div', 'sum');
@@ -600,7 +701,13 @@
     shifts.slice(-5).reverse().forEach(function (e) {
       var li = el('li', 'hist-row');
       li.appendChild(el('span', 'h-date', RS.shortDate(e.date)));
-      li.appendChild(el('span', 'h-nums', e.stops + ' stops' + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs')));
+      var nums = el('span', 'h-nums', e.stops + ' stops' + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs'));
+      var bt = RS.breaksText(e);
+      if (bt) {
+        var bs = RS.breakSummary(e);
+        nums.appendChild(el('span', 'h-breaks', 'Breaks: ' + bt + ' · ' + bs.minutes + ' min'));
+      }
+      li.appendChild(nums);
       var edit = el('button', 'h-btn', 'Edit');
       edit.type = 'button';
       edit.setAttribute('data-act', 'edit');
@@ -629,7 +736,7 @@
     }
     var stops = Number(m[1]);
     var pk = m[2] == null ? null : Number(m[2]);
-    shifts = RS.upsert(shifts, { date: date, stops: stops, packages: pk, done: Math.min(e.done, stops), startMinutes: e.startMinutes, shiftMinutes: e.shiftMinutes });
+    shifts = RS.upsert(shifts, { date: date, stops: stops, packages: pk, done: Math.min(e.done, stops), startMinutes: e.startMinutes, shiftMinutes: e.shiftMinutes, breaks: e.breaks });
     saveShifts();
     if (state.day === date && state.stops != null) {
       state.stops = stops;
@@ -803,6 +910,34 @@
     [els.currentStop, els.left].forEach(function (input) {
       input.addEventListener('focus', function () { window.setTimeout(function () { input.select(); }, 0); });
     });
+    // Landscape is a locked Drive Mode: Left / Done are display-only there (no keyboard, no editing).
+    var driveMq = window.matchMedia('(orientation: landscape) and (min-width: 640px)');
+    function syncDriveLock() {
+      var on = Boolean(driveMq.matches);
+      [els.currentStop, els.left].forEach(function (input) {
+        if (!input) return;
+        input.readOnly = on;
+        input.disabled = false;
+        if (on) {
+          input.setAttribute('inputmode', 'none');
+          input.tabIndex = -1;
+          if (document.activeElement === input) input.blur();
+        } else {
+          input.setAttribute('inputmode', 'numeric');
+          input.removeAttribute('tabindex');
+        }
+      });
+    }
+    if (driveMq.addEventListener) driveMq.addEventListener('change', syncDriveLock);
+    else if (driveMq.addListener) driveMq.addListener(syncDriveLock);
+    window.addEventListener('orientationchange', function () { window.setTimeout(syncDriveLock, 50); });
+    syncDriveLock();
+    [els.currentStop, els.left].forEach(function (input) {
+      if (!input) return;
+      input.addEventListener('focus', function () { if (driveMq.matches) input.blur(); });
+      var lab = input.closest('label');
+      if (lab) lab.addEventListener('click', function (ev) { if (driveMq.matches) ev.preventDefault(); });
+    });
     els.statsPanel.open = globalThis.RouteExtras.panel('stats', false);
     els.statsPanel.setAttribute('aria-expanded', els.statsPanel.open ? 'true' : 'false');
     els.statsPanel.addEventListener('toggle', function () {
@@ -899,6 +1034,8 @@
     if (!globalThis.RouteExtras) return;
     RouteExtras.update(getPlan(), clockMinutes());
   }
+
+  bindBreakLog();
 
   function registerSw() {
     if (!('serviceWorker' in navigator)) return;
