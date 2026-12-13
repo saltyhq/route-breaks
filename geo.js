@@ -29,6 +29,16 @@
     return (Math.round(miles * 10) / 10).toFixed(1) + ' mi';
   }
 
+  function driveMinutes(miles) {
+    if (!isFinite(miles) || miles < 0) return null;
+    return Math.max(1, Math.round((miles * 1.3 / 25) * 60));
+  }
+
+  function formatDriveMinutes(miles) {
+    var m = driveMinutes(miles);
+    return m == null ? '' : m + ' min';
+  }
+
   function mapsLink(place) {
     return 'https://maps.apple.com/?daddr=' + place.lat + ',' + place.lon +
       '&q=' + encodeURIComponent(place.name || 'Destination');
@@ -318,6 +328,8 @@
     RADAR_LAYERS: RADAR_LAYERS,
     distanceMiles: distanceMiles,
     formatMiles: formatMiles,
+    driveMinutes: driveMinutes,
+    formatDriveMinutes: formatDriveMinutes,
     mapsLink: mapsLink,
     classifyPlace: classifyPlace,
     buildOverpassQuery: buildOverpassQuery,

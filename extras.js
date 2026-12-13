@@ -211,7 +211,7 @@
         name.textContent = place.name;
         var dist = document.createElement('span');
         dist.className = 'place-dist';
-        dist.textContent = G.formatMiles(place.miles);
+        dist.textContent = G.formatDriveMinutes(place.miles);
         a.appendChild(name);
         a.appendChild(dist);
         el.list.appendChild(a);
@@ -252,6 +252,14 @@
       }
     });
     $('near-refresh').addEventListener('click', function () { loadNearby(true); });
+    window.setInterval(function () {
+      if (document.visibilityState === 'visible') loadNearby(true);
+    }, 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') loadNearby(false);
+    });
+    window.addEventListener('online', function () { loadNearby(true); });
+    loadNearby(false);
   }
 
   /* Called every minute and whenever the plan changes. */

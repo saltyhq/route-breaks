@@ -360,4 +360,7 @@ assert.deepEqual(pngSize(fs.readFileSync(path.join(root, 'icon-512.png'))), { wi
 
 console.log('200 7:30 → 10:00 AM / 12:30 PM / 3:00 PM, end 5:30 PM, stops 50/100/150');
 console.log('187 730 → stops 47/94/141, last leg 46, 140/93/46 left');
+assert.equal(g.driveMinutes(0.1), 1);
+assert.equal(g.driveMinutes(1.9), 6);
+assert.equal(g.formatDriveMinutes(3.0), '9 min');
 console.log('all tests passed');
