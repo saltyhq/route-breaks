@@ -797,18 +797,15 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   .app { box-shadow: 0 0 0 1px #222; }
 }
 
-/* Bottom dock: clear button, then the mileage form pinned to the very bottom. */
+/* Bottom of the page: Reset, then Van Mileage Form, in normal page flow (never pinned). */
 .dock {
-  position: sticky;
-  bottom: 0;
-  margin-top: auto;
+  position: static;
+  margin-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 0 calc(4px + var(--safe-bottom));
-  margin-bottom: calc(-10px - var(--safe-bottom));
-  background: linear-gradient(to bottom, transparent, var(--bg) 18px);
-  z-index: 5;
+  padding: 0;
+  background: none;
 }
 
 .clear-day {
@@ -973,8 +970,8 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .near-list { max-height: none; }
 .place-dist { font-variant-numeric: tabular-nums; }
 
-/* Portrait dock: Reset above Van Mileage Form, pinned to the bottom, well below the counter. */
-.dock { margin-top: auto; padding-top: 14px; }
+/* Portrait: Reset stacked above Van Mileage Form at the end of the page. */
+.dock { margin-top: 8px; }
 
 /* ---------- landscape (phone on a dash mount): two intentional columns ---------- */
 @media (orientation: landscape) and (min-width: 640px) {
@@ -1027,14 +1024,9 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   .map.is-windy { height: 160px; }
   .settings { margin-bottom: 0; }
 
-  .dock {
-    position: static;
-    margin: 4px 0 0;
-    padding: 0;
-    flex-direction: row;
-    gap: 10px;
-    background: none;
-  }
+  /* landscape: same stacked pair, a full-width footer below both columns */
+  .dock { margin: 4px 0 0; }
+  .dock .btn { width: min(100%, 480px); margin: 0 auto; }
   .dock .btn { flex: 1; min-height: 52px; }
   .clear-day { min-height: 52px; }
 }
@@ -1108,4 +1100,11 @@ input.stat-num:focus { outline: 2px solid var(--prime); outline-offset: 2px; bor
   .near-list { max-height: 118px; }
   .col-side:has(> .nearby.is-open) .radar-body { display: none; }
   .dock .btn, .clear-day { min-height: 48px; }
+}
+
+/* ============ v13: Reset + Van Mileage Form at the very end of the page, in normal flow ============ */
+.dock { position: static; bottom: auto; }
+@media (orientation: landscape) and (min-width: 640px) {
+  .dock { flex-direction: column; gap: 8px; }
+  .dock .btn { flex: none; width: min(100%, 480px); margin: 0 auto; }
 }
