@@ -4,7 +4,7 @@
 
 Glanceable break clock for a delivery route. One dark screen, huge countdown, three breaks split evenly by time and by stops. Built as a single static folder: no build step, no framework, works offline after the first load, and can be added to an iPhone Home Screen.
 
-Orange (`#ff7a18`) is the accent. The big number turns green, yellow, orange, or red as the next break gets close.
+Light blue and dark blue theme. The big next-break countdown stays a clear light blue (night) or deep navy (day).
 
 ## Use it
 
