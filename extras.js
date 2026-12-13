@@ -349,6 +349,7 @@
       pull = null;
       if (drawer.open || ev.touches.length !== 1) return;
       if (window.scrollY > 2) return;
+      if (document.documentElement.classList.contains('book-open')) return;
       pull = { y: ev.touches[0].clientY, x: ev.touches[0].clientX, active: false };
     }, { passive: true });
 
@@ -357,6 +358,7 @@
       var dy = ev.touches[0].clientY - pull.y;
       var dx = ev.touches[0].clientX - pull.x;
       if (!pull.active) {
+        if (document.documentElement.classList.contains('h-swipe')) { pull = null; return; }
         if (dy < 6 || Math.abs(dx) > Math.abs(dy)) { if (dy < -4) pull = null; return; }
         if (window.scrollY > 2) { pull = null; return; }
         pull.active = true;

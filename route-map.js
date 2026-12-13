@@ -1,140 +1,203 @@
-/* global RouteLog, RouteExtras, RouteStats */
+/* global RouteLog, RouteExtras, RouteGeo */
 /*
- * Route card (portrait): today's driven path on a map, delivery pins, parked stops / breaks, summary, read aloud.
- * Everything stays on this phone (localStorage). Position comes from the same GPS feed as Nearby.
+ * GPS tracking controller + Logbook rendering (today's route, past workdays).
+ * Runs only after Packages loaded is tapped for today's shift. Everything stays on this phone.
  */
 (function () {
   'use strict';
 
   var KEY = 'route-breaks.route';
-  var POLL_MS = 2 * 60 * 1000;
-  var MAP_H = 270;
   var RL = globalThis.RouteLog;
+  var SVGNS = 'http://www.w3.org/2000/svg';
   var $ = function (id) { return document.getElementById(id); };
 
   var all = {};
   var day = null;
-  var dayKey = '';
-  var hooks = { onChange: function () {} };
-  var sel = null;          /* { type: 'stop'|'park', id } */
-  var open = false;
-  var inflight = null;
-  var pendingStops = [];
-  var built = '';
+  var dayKeyNow = '';
+  var hooks = { onDelivery: function () {}, onBreak: function () {}, onBreakRemoved: function () {}, onChange: function () {} };
+  var shift = { startSet: false, loadedAt: null };
+  var gps = { watch: null, status: 'idle', lastFix: 0, lastGood: 0, timer: 0, tick: 0, err: null };
+  var engStatus = 'moving';
+  var sel = null;
+  var openDays = {};
+  var dirty = false;
+  var lastSave = 0;
+  var renderQueued = false;
   var els = {};
+  var inited = false;
 
-  function localDay(d) {
-    function pad(n) { return n < 10 ? '0' + n : String(n); }
-    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-  }
+  /* ---------- storage ---------- */
 
   function load() {
-    try { all = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (err) { all = {}; }
-    if (!all || typeof all !== 'object') all = {};
+    var raw = {};
+    try { raw = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (err) { raw = {}; }
+    if (!raw || typeof raw !== 'object') raw = {};
+    /* v18 days had { events, points with s } and no stop dwell: keep their path only */
+    Object.keys(raw).forEach(function (k) {
+      var d = raw[k];
+      if (d && !d.v && Array.isArray(d.points)) raw[k] = { date: k, v: 2, points: d.points.filter(function (p) { return p && !p.s; }), stops: [], parks: [] };
+    });
+    dayKeyNow = RL.dayKey(Date.now());
+    all = RL.tidyStore(raw, dayKeyNow);
+    day = RL.cleanDay(all[dayKeyNow], dayKeyNow);
+    all[dayKeyNow] = day;
   }
 
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(RL.pruneDays(all, 10))); } catch (err) { /* private mode / full */ }
+  function save(force) {
+    var now = Date.now();
+    if (!force && now - lastSave < 10000) { dirty = true; return; }
+    lastSave = now;
+    dirty = false;
+    try { localStorage.setItem(KEY, JSON.stringify(all)); } catch (err) {
+      /* storage full: drop the oldest past day and try once more */
+      var keys = Object.keys(all).sort();
+      if (keys.length > 1) { delete all[keys[0]]; try { localStorage.setItem(KEY, JSON.stringify(all)); } catch (e2) { /* give up quietly */ } }
+    }
   }
 
-  /* Today's record, re-read from the stored copy when the date rolls over. */
   function today() {
-    var key = localDay(new Date());
-    if (key !== dayKey || !day) {
-      dayKey = key;
-      day = RL.cleanDay(all[key], key);
-      all[key] = day;
+    var k = RL.dayKey(Date.now());
+    if (k !== dayKeyNow) {
+      all[dayKeyNow] = day;
+      dayKeyNow = k;
+      all = RL.tidyStore(all, k);
+      day = RL.cleanDay(all[k], k);
+      all[k] = day;
+      save(true);
     }
     return day;
   }
 
-  function changed(quiet) {
-    all[dayKey] = day;
-    save();
-    render();
-    if (!quiet) hooks.onChange();
-  }
-
   /* ---------- tracking ---------- */
 
-  function addReading(p) {
+  function active() { return RL.trackingActive(shift, Date.now()); }
+
+  function setShift(s) {
+    shift = { startSet: Boolean(s.startSet), loadedAt: typeof s.loadedAt === 'number' ? s.loadedAt : null };
+    if (!inited) return;
     var d = today();
-    var status = RL.addPoint(d, { t: p.at || Date.now(), lat: p.lat, lon: p.lon, acc: p.acc });
-    var places = foodPlaces();
-    var matched = RL.resolvePlaces(d, places);
-    if (status === 'added' || status === 'jitter' || matched) changed(status === 'jitter' && !matched);
-    return status;
+    if (active()) {
+      if (d.loadedAt !== shift.loadedAt) {
+        d.loadedAt = shift.loadedAt;
+        d.eng = RL.newEngine();
+        save(true);
+      }
+      startWatch();
+    } else {
+      stopWatch();
+    }
+    renderPill();
+  }
+
+  function startWatch() {
+    if (gps.watch != null) return;
+    if (!navigator.geolocation) { gps.status = 'unsupported'; renderPill(); return; }
+    gps.status = gps.lastGood ? gps.status : 'searching';
+    try {
+      gps.watch = navigator.geolocation.watchPosition(onFix, onErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+    } catch (err) { gps.watch = null; gps.status = 'searching'; }
+    window.clearInterval(gps.timer);
+    /* watch can stall (iOS after a screen lock): ask directly when no fix for 25 s */
+    gps.timer = window.setInterval(function () {
+      if (!active()) return;
+      if (Date.now() - gps.lastFix > 25000 && document.visibilityState === 'visible') {
+        try { navigator.geolocation.getCurrentPosition(onFix, onErr, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }); } catch (err) { /* ignore */ }
+        if (gps.status === 'ok' && Date.now() - gps.lastGood > 60000) { gps.status = 'searching'; renderPill(); }
+      }
+    }, 15000);
+    window.clearInterval(gps.tick);
+    gps.tick = window.setInterval(function () { if (document.visibilityState === 'visible') renderPill(); }, 1000);
+    renderPill();
+  }
+
+  function stopWatch() {
+    if (gps.watch != null && navigator.geolocation) { try { navigator.geolocation.clearWatch(gps.watch); } catch (err) { /* ignore */ } }
+    gps.watch = null;
+    window.clearInterval(gps.timer);
+    window.clearInterval(gps.tick);
+    if (dirty) save(true);
+  }
+
+  function onFix(p) {
+    var c = p && p.coords;
+    if (!c) return;
+    feed({ t: Date.now(), lat: c.latitude, lon: c.longitude, acc: c.accuracy, speed: c.speed });
+  }
+
+  function onErr(err) {
+    gps.err = err && err.code;
+    gps.status = err && err.code === 1 ? 'off' : 'searching';
+    renderPill();
   }
 
   function foodPlaces() {
     return globalThis.RouteExtras && RouteExtras.nearFood ? RouteExtras.nearFood() : [];
   }
 
-  function sample() {
-    if (inflight) return inflight;
-    if (!globalThis.RouteExtras || !RouteExtras.getPosition) return Promise.resolve(null);
-    inflight = RouteExtras.getPosition(true).then(function (p) {
-      inflight = null;
-      var stops = pendingStops;
-      pendingStops = [];
-      if (!p) return null;
-      addReading(p);
-      /* deliveries tapped while this fix was in flight get the fresh position */
-      var d = today();
-      var touched = false;
-      stops.forEach(function (n) {
-        d.events.forEach(function (e) {
-          if (e.stop === n) { e.lat = Math.round(p.lat * 1e5) / 1e5; e.lon = Math.round(p.lon * 1e5) / 1e5; touched = true; }
-        });
-      });
-      if (touched) changed(true);
-      return p;
-    }, function () { inflight = null; return null; });
-    return inflight;
-  }
-
-  /* '+' pressed: stop number n was just completed. */
-  function delivery(n) {
+  /* One fix from watchPosition (or a test harness). */
+  function feed(r) {
+    if (!inited || !active()) return null;
     var d = today();
-    var lp = RL.latestPoint(d);
-    var fb = globalThis.RouteExtras && RouteExtras.position ? RouteExtras.position() : null;
-    var src = lp || fb;
-    RL.recordDelivery(d, { stop: n, t: Date.now(), lat: src ? src.lat : null, lon: src ? src.lon : null, packages: 1, note: '' });
-    pendingStops.push(n);
-    changed();
-    sample();
-  }
-
-  /* '-' pressed: the count went back to n. */
-  function undoTo(n) {
-    var d = today();
-    if (RL.removeDeliveriesAbove(d, n)) {
-      if (sel && sel.type === 'stop' && sel.id > n) sel = null;
-      changed();
+    if (!d.eng) d.eng = RL.newEngine();
+    gps.lastFix = Date.now();
+    var good = !(typeof r.acc === 'number' && r.acc > RL.C.STOP_ACC_M);
+    gps.status = good ? 'ok' : 'weak';
+    if (good) gps.lastGood = Date.now();
+    var added = RL.addPoint(d, r) === 'added';
+    var res = RL.engineStep(d.eng, r);
+    if (res.status !== 'invalid' && res.status !== 'weak') engStatus = res.status;
+    var change = null;
+    if (res.event) {
+      change = RL.applyEvent(d, res.event, foodPlaces());
+      if (change.deliveries) hooks.onDelivery(change.deliveries);
+      if (change.removedBreakStart) hooks.onBreakRemoved(change.removedBreakStart);
+      if (change.breakEntry) hooks.onBreak(change.breakEntry);
+      save(true);
+      hooks.onChange();
+    } else if (added) {
+      save(false);
+    } else {
+      dirty = true;
     }
+    if (res.event || added) queueRender();
+    renderPill();
+    return { status: res.status, event: res.event, change: change };
   }
 
-  function milesFor(date) {
-    var rec = date === dayKey ? day : (all[date] ? RL.cleanDay(all[date], date) : null);
-    if (!rec || !rec.points.length) return null;
-    return Math.round(RL.miles(rec) * 10) / 10;
+  /* ---------- the main-screen status pill ---------- */
+
+  function pillState() {
+    var d = today();
+    var sum = RL.summary(d);
+    return {
+      startSet: shift.startSet,
+      loaded: active(),
+      gps: gps.status === 'idle' ? 'searching' : gps.status,
+      atStop: Boolean(d.eng && d.eng.stop),
+      dwellSec: RL.liveDwell(d.eng, Date.now()),
+      phase: d.eng ? d.eng.phase : 'station',
+      avgDwellSec: sum.avgDwellSec
+    };
   }
 
-  /* ---------- rendering ---------- */
-
-  function theme() {
-    return document.documentElement.getAttribute('data-theme') === 'night' ? 'night' : 'day';
+  function renderPill() {
+    if (!els.pill) return;
+    var st = pillState();
+    var text = RL.pillText(st);
+    if (els.pill.textContent !== text) els.pill.textContent = text;
+    var tone = !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : 'auto';
+    els.pill.setAttribute('data-tone', tone);
   }
+
+  /* ---------- drawing ---------- */
+
+  function theme() { return document.documentElement.getAttribute('data-theme') === 'night' ? 'night' : 'day'; }
 
   function fmtTime(ms) {
     var d = new Date(ms);
     var h = d.getHours();
     var m = d.getMinutes();
     return (h % 12 || 12) + ':' + (m < 10 ? '0' : '') + m + ' ' + (h >= 12 ? 'PM' : 'AM');
-  }
-
-  function glanceText(sum) {
-    return sum.miles.toFixed(1) + ' mi · ' + sum.deliveries + (sum.deliveries === 1 ? ' stop' : ' stops');
   }
 
   function el(tag, cls, text) {
@@ -145,304 +208,391 @@
   }
 
   function svgEl(tag, attrs) {
-    var n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    var n = document.createElementNS(SVGNS, tag);
     Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
     return n;
-  }
-
-  function render() {
-    if (!els.panel) return;
-    var d = today();
-    var sum = RL.summary(d);
-    els.glance.textContent = glanceText(sum);
-    if (!open) return;
-    renderSummary(sum);
-    renderMap(d, sum);
-    renderDetail(d, sum);
-    renderList(d, sum);
-  }
-
-  function renderSummary(sum) {
-    var cells = [
-      [sum.miles.toFixed(1), 'miles'],
-      [String(sum.deliveries), 'deliveries'],
-      [String(sum.parkedCount), 'parked stops'],
-      [RL.formatMinutes(sum.parkedMinutes), 'stopped']
-    ];
-    els.sum.replaceChildren();
-    cells.forEach(function (c) {
-      var box = el('div', 'rt-tile');
-      box.appendChild(el('span', 'rt-num', c[0]));
-      box.appendChild(el('span', 'rt-lab', c[1]));
-      els.sum.appendChild(box);
-    });
-  }
-
-  function buildTiles(view, w, h) {
-    var th = theme();
-    var key = [view.lat.toFixed(4), view.lon.toFixed(4), view.z, w, h, th].join('|');
-    if (key === built) return;
-    built = key;
-    els.tiles.replaceChildren();
-    var G = globalThis.RouteGeo;
-    if (!G) return;
-    G.tileGrid(view.lat, view.lon, view.z, w, h).forEach(function (t) {
-      [['rt-base', G.baseUrl(th, view.z, t.x, t.y)], ['rt-labels', G.labelsUrl(th, view.z, t.x, t.y)]].forEach(function (pair) {
-        var img = document.createElement('img');
-        img.className = 'rt-img ' + pair[0];
-        img.alt = '';
-        img.decoding = 'async';
-        img.referrerPolicy = 'no-referrer';
-        img.style.left = Math.round(t.left) + 'px';
-        img.style.top = Math.round(t.top) + 'px';
-        img.addEventListener('error', function () { img.style.display = 'none'; });
-        img.src = pair[1];
-        els.tiles.appendChild(img);
-      });
-    });
   }
 
   function smoothPath(pts) {
     if (!pts.length) return '';
     var d = 'M' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
-    if (pts.length === 1) return d;
     for (var i = 1; i < pts.length - 1; i += 1) {
-      var mx = (pts[i].x + pts[i + 1].x) / 2;
-      var my = (pts[i].y + pts[i + 1].y) / 2;
-      d += ' Q' + pts[i].x.toFixed(1) + ' ' + pts[i].y.toFixed(1) + ' ' + mx.toFixed(1) + ' ' + my.toFixed(1);
+      d += ' Q' + pts[i].x.toFixed(1) + ' ' + pts[i].y.toFixed(1) + ' ' + ((pts[i].x + pts[i + 1].x) / 2).toFixed(1) + ' ' + ((pts[i].y + pts[i + 1].y) / 2).toFixed(1);
     }
-    var last = pts[pts.length - 1];
-    return d + ' L' + last.x.toFixed(1) + ' ' + last.y.toFixed(1);
+    if (pts.length > 1) d += ' L' + pts[pts.length - 1].x.toFixed(1) + ' ' + pts[pts.length - 1].y.toFixed(1);
+    return d;
   }
 
-  function renderMap(d, sum) {
-    var w = els.map.clientWidth || 380;
-    var h = MAP_H;
-    var path = RL.pathPoints(d);
-    var cur = RL.latestPoint(d) || (globalThis.RouteExtras ? RouteExtras.position() : null);
-    var fitPts = path.slice();
-    d.events.forEach(function (e) { if (e.lat != null) fitPts.push(e); });
-    sum.parked.forEach(function (s) { fitPts.push(s); });
-    if (cur) fitPts.push(cur);
-    els.empty.hidden = fitPts.length > 0;
-    els.svg.replaceChildren();
-    els.svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-    if (!fitPts.length) { els.tiles.replaceChildren(); built = ''; els.empty.textContent = 'No route yet. Keep the app open while you drive.'; return; }
-    var view = RL.fitView(fitPts, w, h, 34, 17, 9);
-    buildTiles(view, w, h);
-    var proj = function (p) { return RL.toScreen(p, view, w, h); };
-
-    var scr = path.map(proj);
-    if (scr.length > 1) {
-      els.svg.appendChild(svgEl('path', { d: smoothPath(scr), class: 'rt-line-casing' }));
-      els.svg.appendChild(svgEl('path', { d: smoothPath(scr), class: 'rt-line' }));
+  function mapHost(host) {
+    if (!host.__parts) {
+      host.replaceChildren();
+      var tiles = el('div', 'rt-tiles');
+      var svg = svgEl('svg', { class: 'rt-svg', role: 'img', 'aria-label': 'Route map' });
+      var empty = el('p', 'rt-empty');
+      empty.hidden = true;
+      host.appendChild(tiles);
+      host.appendChild(svg);
+      host.appendChild(empty);
+      host.__parts = { tiles: tiles, svg: svg, empty: empty, key: '' };
     }
-    /* parked stops / breaks */
-    sum.parked.forEach(function (s) {
-      var q = proj(s);
-      var on = sel && sel.type === 'park' && sel.id === s.start;
-      var g = svgEl('g', { class: 'rt-park rt-' + s.kind + (on ? ' is-sel' : ''), 'data-park': String(s.start), transform: 'translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')' });
-      var size = s.kind === 'lunch' ? 15 : s.kind === 'break' ? 12 : 8;
-      g.appendChild(svgEl('rect', { x: -size, y: -size, width: size * 2, height: size * 2, rx: s.kind === 'stop' ? 3 : 6, class: 'rt-park-shape', transform: 'rotate(45)' }));
-      els.svg.appendChild(g);
-    });
-    /* delivery pins */
-    var pinOrder = d.events.slice().sort(function (x, y) {
-      var sx = sel && sel.type === 'stop' && sel.id === x.stop ? 1 : 0;
-      var sy = sel && sel.type === 'stop' && sel.id === y.stop ? 1 : 0;
-      return sx - sy;
-    });
-    pinOrder.forEach(function (e) {
-      if (e.lat == null) return;
-      var q = proj(e);
-      var on = sel && sel.type === 'stop' && sel.id === e.stop;
-      var g = svgEl('g', { class: 'rt-pin' + (on ? ' is-sel' : ''), 'data-stop': String(e.stop), transform: 'translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')' });
-      g.appendChild(svgEl('circle', { r: on ? 13 : 8.5, class: 'rt-pin-dot' }));
-      var t = svgEl('text', { y: 3.2, 'text-anchor': 'middle', class: 'rt-pin-num', 'font-size': String(e.stop > 99 ? 7 : 8.5) });
-      t.textContent = String(e.stop);
-      g.appendChild(t);
-      els.svg.appendChild(g);
-    });
-    /* parked labels on top of everything */
-    var placed = [];
-    sum.parked.forEach(function (s) {
-      if (s.kind === 'stop') return;
-      var q = proj(s);
-      var size = s.kind === 'lunch' ? 13 : 10;
-      var anchor = q.x < w * 0.3 ? 'start' : q.x > w * 0.7 ? 'end' : 'middle';
-      var dx = anchor === 'start' ? -6 : anchor === 'end' ? 6 : 0;
-      var ly = q.y - size - 14;
-      var lx = q.x + dx;
-      var clash = placed.some(function (b) { return Math.abs(b.y - ly) < 15 && Math.abs(b.x - lx) < 110; });
-      if (clash) ly = q.y + size + 22;
-      placed.push({ x: lx, y: ly });
-      var label = svgEl('text', { x: lx.toFixed(1), y: ly.toFixed(1), 'text-anchor': anchor, class: 'rt-park-label', 'data-park': String(s.start) });
-      label.textContent = s.label;
-      els.svg.appendChild(label);
-    });
-    /* current position */
-    if (cur) {
-      var c = proj(cur);
-      els.svg.appendChild(svgEl('circle', { cx: c.x.toFixed(1), cy: c.y.toFixed(1), r: 12, class: 'rt-me-ring' }));
-      els.svg.appendChild(svgEl('circle', { cx: c.x.toFixed(1), cy: c.y.toFixed(1), r: 6, class: 'rt-me' }));
-    }
+    return host.__parts;
   }
 
-  function findEvent(d, stop) {
-    var f = null;
-    d.events.forEach(function (e) { if (e.stop === stop) f = e; });
-    return f;
-  }
-
-  function findPark(sum, start) {
-    var f = null;
-    sum.parked.forEach(function (s) { if (s.start === start) f = s; });
-    return f;
-  }
-
-  function renderDetail(d, sum) {
-    var ev = sel && sel.type === 'stop' ? findEvent(d, sel.id) : null;
-    var pk = sel && sel.type === 'park' ? findPark(sum, sel.id) : null;
-    els.detail.hidden = !(ev || pk);
-    if (!ev && !pk) { if (sel) sel = null; return; }
-    if (pk) {
-      els.detailHead.textContent = pk.label;
-      els.detailSub.textContent = fmtTime(pk.start) + ' to ' + fmtTime(pk.end) + ' · ' + Math.round(pk.minutes) + ' min';
-      els.detailForm.hidden = true;
+  /* Draws a day (today or archived) into a .rt-map host with Esri tiles under an SVG overlay. */
+  function drawMap(host, data, opts) {
+    var parts = mapHost(host);
+    var w = host.clientWidth || 360;
+    var h = host.clientHeight || 260;
+    var fit = data.path.slice();
+    data.stops.forEach(function (s) { fit.push(s); });
+    data.parks.forEach(function (p) { fit.push(p); });
+    if (opts.cur) fit.push(opts.cur);
+    parts.svg.replaceChildren();
+    parts.svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    parts.empty.hidden = fit.length > 0;
+    if (!fit.length) {
+      parts.tiles.replaceChildren();
+      parts.key = '';
+      parts.empty.textContent = opts.emptyText || 'No route yet.';
       return;
     }
-    els.detailHead.textContent = 'Stop ' + ev.stop;
-    els.detailSub.textContent = fmtTime(ev.t) + (ev.lat == null ? ' · no GPS fix' : '');
-    els.detailForm.hidden = false;
-    if (document.activeElement !== els.pk) els.pk.value = String(ev.packages);
-    if (document.activeElement !== els.note) els.note.value = ev.note;
+    var view = RL.fitView(fit, w, h, 30, 17, 9);
+    var th = theme();
+    var key = [view.lat.toFixed(4), view.lon.toFixed(4), view.z, w, h, th].join('|');
+    if (key !== parts.key && globalThis.RouteGeo) {
+      parts.key = key;
+      parts.tiles.replaceChildren();
+      RouteGeo.tileGrid(view.lat, view.lon, view.z, w, h).forEach(function (t) {
+        [RouteGeo.baseUrl(th, view.z, t.x, t.y), RouteGeo.labelsUrl(th, view.z, t.x, t.y)].forEach(function (src) {
+          var img = document.createElement('img');
+          img.className = 'rt-img';
+          img.alt = '';
+          img.decoding = 'async';
+          img.referrerPolicy = 'no-referrer';
+          img.style.left = Math.round(t.left) + 'px';
+          img.style.top = Math.round(t.top) + 'px';
+          img.addEventListener('error', function () { img.style.visibility = 'hidden'; });
+          img.src = src;
+          parts.tiles.appendChild(img);
+        });
+      });
+    }
+    var proj = function (p) { return RL.toScreen(p, view, w, h); };
+    var svg = parts.svg;
+    var scr = data.path.map(proj);
+    if (scr.length > 1) {
+      var dPath = smoothPath(scr);
+      svg.appendChild(svgEl('path', { d: dPath, class: 'rt-line-casing' }));
+      svg.appendChild(svgEl('path', { d: dPath, class: 'rt-line' }));
+    }
+    data.parks.forEach(function (p) {
+      var q = proj(p);
+      var on = opts.sel && opts.sel.type === 'park' && opts.sel.id === p.arr;
+      var size = p.kind === 'lunch' ? 12 : p.kind === 'break' ? 10 : 6;
+      var g = svgEl('g', { class: 'rt-park rt-' + p.kind + (on ? ' is-sel' : ''), 'data-park': String(p.arr), transform: 'translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')' });
+      g.appendChild(svgEl('rect', { x: -size, y: -size, width: size * 2, height: size * 2, rx: 4, class: 'rt-park-shape', transform: 'rotate(45)' }));
+      svg.appendChild(g);
+    });
+    var stops = data.stops.slice();
+    if (opts.sel && opts.sel.type === 'stop') stops.sort(function (a, b) { return (a.n === opts.sel.id) - (b.n === opts.sel.id); });
+    var small = stops.length > 60;
+    stops.forEach(function (s) {
+      var q = proj(s);
+      var on = opts.sel && opts.sel.type === 'stop' && opts.sel.id === s.n;
+      var slow = s.dwell > RL.C.SLOW_STOP_S;
+      var g = svgEl('g', { class: 'rt-pin' + (slow ? ' is-slow' : '') + (on ? ' is-sel' : ''), 'data-stop': String(s.n), transform: 'translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')' });
+      g.appendChild(svgEl('circle', { r: on ? 12 : small ? 6.5 : 8.5, class: 'rt-pin-dot' }));
+      if (!small || on) {
+        var t = svgEl('text', { y: 3.1, 'text-anchor': 'middle', class: 'rt-pin-num', 'font-size': String(s.n > 99 ? 7 : 8.5) });
+        t.textContent = String(s.n);
+        g.appendChild(t);
+      }
+      svg.appendChild(g);
+    });
+    var placed = [];
+    data.parks.forEach(function (p) {
+      if (p.kind === 'park') return;
+      var q = proj(p);
+      var anchor = q.x < w * 0.28 ? 'start' : q.x > w * 0.72 ? 'end' : 'middle';
+      var lx = q.x + (anchor === 'start' ? -6 : anchor === 'end' ? 6 : 0);
+      var ly = q.y - 24;
+      if (ly < 14 || placed.some(function (b) { return Math.abs(b.y - ly) < 15 && Math.abs(b.x - lx) < 110; })) ly = q.y + 30;
+      placed.push({ x: lx, y: ly });
+      var label = svgEl('text', { x: lx.toFixed(1), y: ly.toFixed(1), 'text-anchor': anchor, class: 'rt-park-label', 'data-park': String(p.arr) });
+      label.textContent = RL.parkLabel(p);
+      svg.appendChild(label);
+    });
+    if (opts.cur) {
+      var c = proj(opts.cur);
+      svg.appendChild(svgEl('circle', { cx: c.x.toFixed(1), cy: c.y.toFixed(1), r: 12, class: 'rt-me-ring' }));
+      svg.appendChild(svgEl('circle', { cx: c.x.toFixed(1), cy: c.y.toFixed(1), r: 6, class: 'rt-me' }));
+    }
   }
 
-  function renderList(d, sum) {
+  /* A crisp inline SVG thumbnail: path, stops as faint dots, break / lunch dots. */
+  function thumbSvg(data, w, h) {
+    var svg = svgEl('svg', { class: 'day-thumb', viewBox: '0 0 ' + w + ' ' + h, width: String(w), height: String(h), 'aria-hidden': 'true' });
+    var fit = data.path.concat(data.stops, data.parks);
+    if (!fit.length) return svg;
+    var view = RL.fitView(fit, w, h, 8, 18, 5, true);
+    var proj = function (p) { return RL.toScreen(p, view, w, h); };
+    var pts = data.path.map(proj);
+    if (pts.length > 1) svg.appendChild(svgEl('path', { d: smoothPath(pts), class: 'th-line' }));
+    data.stops.forEach(function (s) { var q = proj(s); svg.appendChild(svgEl('circle', { cx: q.x.toFixed(1), cy: q.y.toFixed(1), r: 1.6, class: 'th-stop' })); });
+    data.parks.forEach(function (p) {
+      if (p.kind === 'park') return;
+      var q = proj(p);
+      svg.appendChild(svgEl('circle', { cx: q.x.toFixed(1), cy: q.y.toFixed(1), r: p.kind === 'lunch' ? 4.2 : 3.4, class: 'th-' + p.kind }));
+    });
+    return svg;
+  }
+
+  /* ---------- Logbook: today ---------- */
+
+  function kpis(host, sum) {
+    var cells = [
+      [sum.miles.toFixed(1), 'Miles'],
+      [String(sum.stops), 'Stops'],
+      [sum.avgDwellSec == null ? '—' : RL.formatDwell(sum.avgDwellSec), 'Avg / stop'],
+      [RL.formatDwell(sum.stoppedSec).replace(/ 0?0s$/, ''), 'Stopped']
+    ];
+    host.replaceChildren();
+    cells.forEach(function (c) {
+      var box = el('div', 'kpi');
+      box.appendChild(el('span', 'kpi-num', c[0]));
+      box.appendChild(el('span', 'kpi-lab', c[1]));
+      host.appendChild(box);
+    });
+  }
+
+  function findStop(data, n) { var f = null; data.stops.forEach(function (s) { if (s.n === n) f = s; }); return f; }
+  function findPark(data, arr) { var f = null; data.parks.forEach(function (p) { if (p.arr === arr) f = p; }); return f; }
+
+  function detailText(data, s) {
+    if (!s) return '';
+    if (s.type === 'stop') {
+      var st = findStop(data, s.id);
+      return st ? 'Stop ' + st.n + ' · ' + fmtTime(st.arr) + ' · ' + RL.formatDwell(st.dwell) : '';
+    }
+    var p = findPark(data, s.id);
+    return p ? RL.parkLabel(p) + ' · ' + fmtTime(p.arr) + '–' + fmtTime(p.dep) + ' · ' + Math.round(p.dwell / 60) + ' min' : '';
+  }
+
+  function queueRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    window.requestAnimationFrame(function () { renderQueued = false; render(); });
+  }
+
+  function bookVisible() { return document.documentElement.classList.contains('book-open'); }
+
+  function render() {
+    if (!els.today) return;
+    var d = today();
+    var sum = RL.summary(d);
+    if (!bookVisible()) return;
+    kpis(els.kpis, sum);
+    var data = RL.drawable(d);
+    var last = d.points.length ? d.points[d.points.length - 1] : null;
+    drawMap(els.map, data, { sel: sel, cur: active() ? last : null, emptyText: active() ? 'Driving starts the map.' : 'Tap Packages loaded to start tracking.' });
+    var text = detailText(data, sel);
+    els.detail.hidden = !text;
+    els.detail.textContent = text;
+    renderList(data);
+    renderDays();
+  }
+
+  function renderList(data) {
     var rows = [];
-    d.events.forEach(function (e) {
-      rows.push({ t: e.t, type: 'stop', id: e.stop, text: 'Stop ' + e.stop + ' · ' + e.packages + (e.packages === 1 ? ' pkg' : ' pkgs') + (e.note ? ' · ' + e.note : '') });
-    });
-    sum.parked.forEach(function (s) {
-      rows.push({ t: s.start, type: 'park', id: s.start, text: s.label + ' · ' + Math.round(s.minutes) + ' min', park: s.kind });
-    });
+    data.stops.forEach(function (s) { rows.push({ t: s.arr, type: 'stop', id: s.n, label: 'Stop ' + s.n, val: RL.formatDwell(s.dwell), slow: s.dwell > RL.C.SLOW_STOP_S }); });
+    data.parks.forEach(function (p) { rows.push({ t: p.arr, type: 'park', id: p.arr, label: RL.parkLabel(p), val: Math.round(p.dwell / 60) + ' min', park: true }); });
     rows.sort(function (a, b) { return b.t - a.t; });
     els.list.replaceChildren();
-    if (!rows.length) {
-      els.list.appendChild(el('li', 'rt-none', 'Tap + to log a delivery on the map.'));
-      return;
-    }
-    rows.slice(0, 40).forEach(function (r) {
-      var li = el('li', '');
-      var b = el('button', 'rt-row' + (r.park ? ' is-park' : '') + (sel && sel.type === r.type && sel.id === r.id ? ' is-sel' : ''));
+    els.list.hidden = !rows.length;
+    rows.slice(0, 60).forEach(function (r) {
+      var li = el('li');
+      var b = el('button', 'tl-row' + (r.park ? ' is-park' : '') + (r.slow ? ' is-slow' : '') + (sel && sel.type === r.type && sel.id === r.id ? ' is-sel' : ''));
       b.type = 'button';
       b.setAttribute('data-type', r.type);
       b.setAttribute('data-id', String(r.id));
-      b.appendChild(el('span', 'rt-row-time', fmtTime(r.t)));
-      b.appendChild(el('span', 'rt-row-text', r.text));
+      b.appendChild(el('span', 'tl-time', fmtTime(r.t)));
+      b.appendChild(el('span', 'tl-label', r.label));
+      b.appendChild(el('span', 'tl-val', r.val));
       li.appendChild(b);
       els.list.appendChild(li);
     });
   }
+
+  /* ---------- Logbook: past workdays ---------- */
+
+  function shortDate(key) {
+    var p = key.split('-').map(Number);
+    var d = new Date(p[0], p[1] - 1, p[2]);
+    return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+
+  function hourly(data) {
+    var items = [];
+    data.stops.forEach(function (s) { if (s.arr) items.push({ t: s.arr, stop: s }); });
+    data.parks.forEach(function (p) { items.push({ t: p.arr, park: p }); });
+    items.sort(function (a, b) { return a.t - b.t; });
+    var rows = [];
+    var cur = null;
+    items.forEach(function (it) {
+      if (it.park) {
+        if (it.park.kind === 'park') return;
+        cur = null;
+        rows.push({ kind: it.park.kind, text: fmtTime(it.park.arr), label: RL.parkLabel(it.park), val: Math.round(it.park.dwell / 60) + ' min' });
+        return;
+      }
+      var hr = new Date(it.t).getHours();
+      if (!cur || cur.hr !== hr) {
+        cur = { hr: hr, n: 0, dwell: 0, kind: 'hour' };
+        rows.push(cur);
+      }
+      cur.n += 1;
+      cur.dwell += it.stop.dwell;
+    });
+    return rows.map(function (r) {
+      if (r.kind !== 'hour') return r;
+      var h12 = r.hr % 12 || 12;
+      return { kind: 'hour', text: h12 + ' ' + (r.hr >= 12 ? 'PM' : 'AM'), label: r.n + (r.n === 1 ? ' stop' : ' stops'), val: RL.formatDwell(Math.round(r.dwell / r.n)) + ' avg' };
+    });
+  }
+
+  function renderDays() {
+    var keys = Object.keys(all).filter(function (k) { return k !== dayKeyNow && all[k] && all[k].arch; }).sort().reverse();
+    els.days.replaceChildren();
+    els.daysEmpty.hidden = keys.length > 0;
+    keys.forEach(function (k) {
+      var d = all[k];
+      var s = d.sum;
+      var data = RL.drawable(d);
+      var li = el('li', 'day' + (openDays[k] ? ' is-open' : ''));
+      var b = el('button', 'day-card');
+      b.type = 'button';
+      b.setAttribute('data-day', k);
+      b.setAttribute('aria-expanded', openDays[k] ? 'true' : 'false');
+      b.appendChild(thumbSvg(data, 84, 64));
+      var info = el('span', 'day-info');
+      info.appendChild(el('span', 'day-date', shortDate(k)));
+      var facts = [s.hours.toFixed(1) + ' h', s.miles.toFixed(1) + ' mi', s.stops + ' stops'];
+      info.appendChild(el('span', 'day-facts', facts.join(' · ')));
+      info.appendChild(el('span', 'day-sub', (s.avgDwellSec == null ? '' : RL.formatDwell(s.avgDwellSec) + ' avg / stop') + (s.lunch ? (s.avgDwellSec == null ? '' : ' · ') + 'Lunch' + (s.lunch.place ? ' · ' + s.lunch.place : '') : '')));
+      b.appendChild(info);
+      b.appendChild(el('span', 'chev', '›'));
+      li.appendChild(b);
+      if (openDays[k]) {
+        var body = el('div', 'day-body');
+        var host = el('div', 'rt-map day-map');
+        body.appendChild(host);
+        var tl = el('ul', 'day-tl');
+        hourly(data).forEach(function (r) {
+          var row = el('li', 'dt-row dt-' + r.kind);
+          row.appendChild(el('span', 'tl-time', r.text));
+          row.appendChild(el('span', 'tl-label', r.label));
+          row.appendChild(el('span', 'tl-val', r.val));
+          tl.appendChild(row);
+        });
+        body.appendChild(tl);
+        li.appendChild(body);
+        window.requestAnimationFrame(function () { drawMap(host, data, { sel: null }); });
+      }
+      els.days.appendChild(li);
+    });
+  }
+
+  /* ---------- actions ---------- */
 
   function select(type, id) {
     sel = sel && sel.type === type && sel.id === id ? null : { type: type, id: id };
     render();
   }
 
-  function saveDetail() {
-    if (!sel || sel.type !== 'stop') return;
-    var d = today();
-    RL.editDelivery(d, sel.id, { packages: els.pk.value === '' ? 1 : Number(els.pk.value), note: els.note.value });
-    changed(true);
-    els.status.textContent = 'Saved';
-    window.setTimeout(function () { if (els.status.textContent === 'Saved') els.status.textContent = ''; }, 1500);
-  }
-
   function speak() {
-    var sum = RL.summary(today());
-    var text = RL.speechText(sum);
+    var text = RL.speechText(RL.summary(today()));
     els.status.textContent = text;
     try {
       if (window.speechSynthesis && window.SpeechSynthesisUtterance) {
         window.speechSynthesis.cancel();
         var u = new window.SpeechSynthesisUtterance(text);
         u.lang = 'en-US';
-        u.rate = 1;
         window.speechSynthesis.speak(u);
       }
-    } catch (err) { /* text is still shown */ }
+    } catch (err) { /* the text is still on screen */ }
   }
 
   function clearTrack() {
-    if (!window.confirm("Clear today's route track from the map? Delivery notes are kept.")) return;
+    if (!window.confirm("Clear today's route map? Your Stops Done count and Stats are kept.")) return;
     var d = today();
     d.points = [];
-    d.places = {};
-    built = '';
-    changed();
-    els.status.textContent = 'Track cleared';
-  }
-
-  function setOpen(next) {
-    open = Boolean(next);
-    els.panel.classList.toggle('is-open', open);
-    els.btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    els.body.hidden = !open;
-    if (globalThis.RouteExtras && RouteExtras.setPanel) RouteExtras.setPanel('route', open);
-    if (open) { built = ''; window.requestAnimationFrame(render); sample(); } else render();
+    d.stops = [];
+    d.parks = [];
+    if (d.eng) { d.eng.stop = null; d.eng.cand = null; d.eng.last = null; }
+    sel = null;
+    save(true);
+    render();
+    renderPill();
+    els.status.textContent = 'Route cleared';
   }
 
   function init(options) {
-    if (options && options.onChange) hooks.onChange = options.onChange;
+    Object.keys(options || {}).forEach(function (k) { if (typeof options[k] === 'function') hooks[k] = options[k]; });
     els = {
-      panel: $('route-panel'), btn: $('route-btn'), glance: $('route-glance'), body: $('route-body'), sum: $('route-sum'),
-      map: $('route-map'), tiles: $('route-tiles'), svg: $('route-svg'), empty: $('route-empty'),
-      detail: $('route-detail'), detailHead: $('route-detail-head'), detailSub: $('route-detail-sub'), detailForm: $('route-detail-form'),
-      pk: $('route-pk'), note: $('route-note'), save: $('route-save'), list: $('route-list'),
-      speak: $('route-speak'), clear: $('route-clear'), status: $('route-status')
+      pill: $('auto-pill'), today: $('today-card'), kpis: $('today-kpis'), map: $('route-map'), detail: $('route-detail'),
+      list: $('route-list'), speak: $('route-speak'), clear: $('route-clear'), status: $('route-status'),
+      days: $('days'), daysEmpty: $('days-empty')
     };
-    if (!els.panel) return;
     load();
-    today();
-    els.btn.addEventListener('click', function () { setOpen(!open); });
-    els.speak.addEventListener('click', speak);
-    els.clear.addEventListener('click', clearTrack);
-    els.save.addEventListener('click', saveDetail);
-    [els.pk, els.note].forEach(function (i) { i.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); saveDetail(); i.blur(); } }); });
-    els.svg.addEventListener('click', function (ev) {
-      var t = ev.target.closest ? ev.target.closest('[data-stop], [data-park]') : null;
-      if (!t) return;
-      if (t.getAttribute('data-stop')) select('stop', Number(t.getAttribute('data-stop')));
-      else select('park', Number(t.getAttribute('data-park')));
-    });
-    els.list.addEventListener('click', function (ev) {
-      var b = ev.target.closest ? ev.target.closest('.rt-row') : null;
-      if (!b) return;
-      select(b.getAttribute('data-type'), Number(b.getAttribute('data-id')));
-    });
-    var saved = globalThis.RouteExtras && RouteExtras.panel ? RouteExtras.panel('route', false) : false;
-    open = false;
-    render();
-    if (saved) setOpen(true);
-    window.addEventListener('resize', function () { built = ''; render(); });
-    window.setInterval(function () { if (document.visibilityState === 'visible') sample(); }, POLL_MS);
+    inited = true;
+    setShift(shift);
+    if (els.today) {
+      els.speak.addEventListener('click', speak);
+      els.clear.addEventListener('click', clearTrack);
+      els.map.addEventListener('click', function (ev) {
+        var t = ev.target.closest ? ev.target.closest('[data-stop], [data-park]') : null;
+        if (!t) return;
+        if (t.getAttribute('data-stop')) select('stop', Number(t.getAttribute('data-stop')));
+        else select('park', Number(t.getAttribute('data-park')));
+      });
+      els.list.addEventListener('click', function (ev) {
+        var b = ev.target.closest ? ev.target.closest('.tl-row') : null;
+        if (b) select(b.getAttribute('data-type'), Number(b.getAttribute('data-id')));
+      });
+      els.days.addEventListener('click', function (ev) {
+        var b = ev.target.closest ? ev.target.closest('.day-card') : null;
+        if (!b) return;
+        var k = b.getAttribute('data-day');
+        openDays[k] = !openDays[k];
+        renderDays();
+      });
+    }
+    window.addEventListener('resize', function () { if (els.map) els.map.__parts && (els.map.__parts.key = ''); queueRender(); });
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState !== 'visible') return;
-      var lp = RL.latestPoint(today());
-      if (!lp || Date.now() - lp.t > POLL_MS) sample();
-      render();
+      if (document.visibilityState === 'hidden') { if (dirty) save(true); return; }
+      today();
+      renderPill();
+      queueRender();
     });
-    window.setTimeout(sample, 1500);
+    window.addEventListener('pagehide', function () { if (dirty) save(true); });
+    renderPill();
   }
 
   globalThis.RouteMap = {
     init: init,
-    delivery: delivery,
-    undoTo: undoTo,
-    milesFor: milesFor,
-    sample: sample,
-    refresh: function () { built = ''; render(); },
-    snapshot: function () { return today(); }
+    setShift: setShift,
+    feed: feed,
+    render: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; render(); },
+    refresh: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; queueRender(); },
+    milesFor: function (date) {
+      var d = date === dayKeyNow ? day : all[date];
+      if (!d) return null;
+      var s = RL.summary(d.arch ? d : RL.cleanDay(d, date));
+      return s.miles || s.stops ? s.miles : null;
+    },
+    summaryFor: function (date) { var d = date === dayKeyNow ? day : all[date]; return d ? RL.summary(d) : null; },
+    gpsStatus: function () { return gps.status; },
+    snapshot: function () { return today(); },
+    saveNow: function () { save(true); }
   };
 })();

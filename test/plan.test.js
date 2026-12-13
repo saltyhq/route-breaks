@@ -464,7 +464,7 @@ assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v18/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v19/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -550,129 +550,185 @@ assert.match(htmlBL, /id="break-log"/);
 assert.doesNotMatch(htmlBL, /7\.5|statute|Connecticut|31-51/i);
 
 
-/* ---------- v18: route log ---------- */
+/* ---------- v19: GPS auto-stop engine ---------- */
 var RL = require('../route-log.js');
 (function () {
-  var T0 = Date.UTC(2026, 11, 13, 14, 0, 0);
-  var MIN = 60000;
-  var A = { lat: 41.5582, lon: -73.0515 };
-  function north(p, m) { return { lat: p.lat + m / 111195, lon: p.lon }; }
-
-  /* distance */
-  assert.ok(Math.abs(RL.haversine(A, north(A, 1000)) - 1000) < 2);
-  assert.equal(RL.formatMiles(1609.344 * 14.34), '14.3 mi');
-  assert.equal(RL.formatMiles(0), '0.0 mi');
-
-  /* jitter, accuracy, impossible jump */
-  var d = RL.emptyDay('2026-12-13');
-  assert.equal(RL.addPoint(d, { t: T0, lat: A.lat, lon: A.lon, acc: 10 }), 'added');
-  assert.equal(RL.addPoint(d, { t: T0 + 2 * MIN, lat: north(A, 10).lat, lon: A.lon, acc: 10 }), 'jitter');
-  assert.equal(RL.addPoint(d, { t: T0 + 4 * MIN, lat: north(A, 500).lat, lon: A.lon, acc: 130 }), 'rejected:accuracy');
-  assert.equal(RL.addPoint(d, { t: T0 + 6 * MIN, lat: A.lat + 3, lon: A.lon, acc: 10 }), 'rejected:jump');
-  assert.equal(RL.addPoint(d, { t: T0 + 8 * MIN, lat: NaN, lon: A.lon, acc: 10 }), 'rejected:invalid');
-  assert.equal(RL.addPoint(d, { t: T0 + 10 * MIN, lat: north(A, 1000).lat, lon: A.lon, acc: 15 }), 'added');
-  assert.equal(RL.pathPoints(d).length, 2);
-  assert.ok(Math.abs(RL.distanceMeters(d) - 1000) < 3);
-  assert.equal(RL.addPoint(d, { t: T0, lat: A.lat, lon: A.lon, acc: 5 }), 'rejected:old');
-
-  /* a long silence is not driven as a straight line */
-  var gap = RL.emptyDay('g');
-  RL.addPoint(gap, { t: T0, lat: A.lat, lon: A.lon, acc: 10 });
-  RL.addPoint(gap, { t: T0 + 60 * MIN, lat: north(A, 20000).lat, lon: A.lon, acc: 10 });
-  assert.equal(RL.distanceMeters(gap), 0);
-
-  /* delivery events: bind to latest point, default 1 package, undo, edit */
-  var e = RL.emptyDay('e');
-  RL.addPoint(e, { t: T0, lat: A.lat, lon: A.lon, acc: 10 });
-  var lp = RL.latestPoint(e);
-  RL.recordDelivery(e, { stop: 1, t: T0 + 1000, lat: lp.lat, lon: lp.lon });
-  RL.recordDelivery(e, { stop: 2, t: T0 + 2000, lat: lp.lat, lon: lp.lon });
-  assert.equal(e.events.length, 2);
-  assert.equal(e.events[0].packages, 1);
-  assert.equal(e.events[0].lat, lp.lat);
-  assert.equal(e.events[0].note, '');
-  RL.editDelivery(e, 2, { packages: 3, note: 'Front porch' });
-  assert.equal(e.events[1].packages, 3);
-  assert.equal(e.events[1].note, 'Front porch');
-  assert.equal(RL.editDelivery(e, 9, { packages: 2 }), null);
-  RL.editDelivery(e, 2, { packages: 500 });
-  assert.equal(e.events[1].packages, 3);
-  assert.equal(RL.removeDeliveriesAbove(e, 1), 1);
-  assert.deepEqual(e.events.map(function (x) { return x.stop; }), [1]);
-  assert.equal(RL.cleanDay(JSON.parse(JSON.stringify(e)), 'e').events[0].stop, 1);
-
-  /* stationary detection + classification */
-  function park(day, start, minutes, where) {
-    for (var m = 0; m <= minutes; m += 2) {
-      RL.addPoint(day, { t: start + m * MIN, lat: where.lat + (m % 4 ? 0.00004 : 0), lon: where.lon, acc: 12 });
-    }
+  var T0 = new Date(2026, 11, 13, 8, 0, 0).getTime();
+  var BASE = { lat: 41.55, lon: -73.05 };
+  function north(m) { return m / 111195; }
+  function sim(plan, dt) {
+    dt = dt || 2;
+    var out = [];
+    var t = T0;
+    var lat = BASE.lat;
+    var lon = BASE.lon;
+    var seed = 7;
+    function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+    plan.forEach(function (st) {
+      var i, n;
+      if (st.drive) {
+        var sp = st.speed || 10;
+        n = Math.ceil(st.drive / sp / dt);
+        for (i = 0; i < n; i += 1) { t += dt * 1000; lat += north(sp * dt); out.push({ t: t, lat: lat, lon: lon, acc: 8, speed: sp }); }
+      }
+      if (st.stay) {
+        n = Math.round(st.stay / dt);
+        for (i = 0; i < n; i += 1) {
+          t += dt * 1000;
+          var spike = st.spike && i === Math.floor(n / 2);
+          out.push({ t: t, lat: lat + (rnd() - 0.5) * north(st.noise || 6) + (spike ? north(45) : 0), lon: lon, acc: st.acc || 10, speed: spike ? 3 : 0.2 });
+        }
+      }
+    });
+    return out;
   }
-  var s = RL.emptyDay('s');
-  var spot1 = { lat: 41.56, lon: -73.05 };
-  var spot2 = { lat: 41.5700, lon: -73.0300 };
-  var spot3 = { lat: 41.5800, lon: -73.0100 };
-  var spot4 = { lat: 41.5900, lon: -73.0000 };
-  park(s, T0, 6, spot1);                    /* 6 min  = stop */
-  park(s, T0 + 30 * MIN, 14, spot2);        /* 14 min = short break */
-  park(s, T0 + 70 * MIN, 30, spot3);        /* 30 min = lunch */
-  RL.addPoint(s, { t: T0 + 110 * MIN, lat: spot4.lat, lon: spot4.lon, acc: 12 });  /* single reading: nothing */
-  var stops = RL.stationaryStops(s);
-  assert.deepEqual(stops.map(function (x) { return x.kind; }), ['stop', 'break', 'lunch']);
-  assert.equal(RL.classifyStop(3.9), 'stop');
-  assert.equal(RL.classifyStop(9.9), 'stop');
-  assert.equal(RL.classifyStop(10), 'break');
-  assert.equal(RL.classifyStop(14), 'break');
-  assert.equal(RL.classifyStop(22.9), 'break');
-  assert.equal(RL.classifyStop(23), 'lunch');
-  assert.equal(RL.classifyStop(31), 'lunch');
-  assert.ok(stops[1].minutes >= 13 && stops[1].minutes <= 15);
-  assert.ok(stops[2].minutes >= 29 && stops[2].minutes <= 31);
-  /* a 3 minute pause is not a stop; a 9 minute gap in readings is not parked time */
-  var short = RL.emptyDay('sh');
-  park(short, T0, 2, spot1);
-  assert.equal(RL.stationaryStops(short).length, 0);
-  var holes = RL.emptyDay('h');
-  RL.addPoint(holes, { t: T0, lat: spot1.lat, lon: spot1.lon, acc: 10 });
-  RL.addPoint(holes, { t: T0 + 12 * MIN, lat: spot1.lat, lon: spot1.lon, acc: 10 });
-  assert.equal(RL.stationaryStops(holes).length, 0);
-  /* moving at 30 mph is never parked */
-  var moving = RL.emptyDay('m');
-  for (var i = 0; i < 12; i += 1) RL.addPoint(moving, { t: T0 + i * 2 * MIN, lat: north(A, i * 1600).lat, lon: A.lon, acc: 10 });
-  assert.equal(RL.stationaryStops(moving).length, 0);
+  function run(readings, places) {
+    var day = RL.emptyDay('2026-12-13');
+    day.eng = RL.newEngine();
+    var done = 0;
+    var breaks = [];
+    readings.forEach(function (r) {
+      RL.addPoint(day, r);
+      var res = RL.engineStep(day.eng, r);
+      if (res.event) {
+        var ch = RL.applyEvent(day, res.event, places);
+        done += ch.deliveries;
+        if (ch.breakEntry) breaks.push(ch.breakEntry);
+      }
+    });
+    return { day: day, done: done, breaks: breaks, sum: RL.summary(day) };
+  }
 
-  /* restaurant matching */
-  var diner = { name: "Mary's Diner", lat: spot3.lat + 0.0005, lon: spot3.lon };   /* ~55 m */
-  var far = { name: 'Far Cafe', lat: spot3.lat + 0.01, lon: spot3.lon };
-  assert.equal(RL.matchPlace(stops[2], [far, diner]).name, "Mary's Diner");
-  assert.equal(RL.matchPlace(stops[2], [far]), null);
-  assert.equal(RL.matchPlace(stops[2], []), null);
-  assert.equal(RL.matchPlace(stops[2], [{ name: 'Edge', lat: spot3.lat + 0.0022, lon: spot3.lon }]), null);  /* ~245 m */
-  assert.equal(RL.resolvePlaces(s, [diner, far]), true);
-  var sum = RL.summary(s);
-  assert.equal(sum.parkedCount, 3);
-  assert.equal(sum.lunch.place, "Mary's Diner");
-  assert.equal(sum.parked[2].label, "Lunch · Mary's Diner");
-  assert.equal(sum.parked[1].label, '15m break');
-  assert.match(sum.parked[0].label, /^Stop/);
-  RL.recordDelivery(s, { stop: 1, t: T0, lat: spot1.lat, lon: spot1.lon });
-  var speech = RL.speechText(RL.summary(s));
-  assert.match(speech, /^You've driven \d+\.\d miles today with 1 delivery and 3 parked stops totaling \d+ minutes, including a 3\d-minute lunch at Mary's Diner\.$/);
-  assert.match(RL.speechText(RL.summary(RL.emptyDay('x'))), /0\.0 miles today with no deliveries and no parked stops\./);
+  /* distance + path filtering */
+  assert.ok(Math.abs(RL.haversine(BASE, { lat: BASE.lat + north(1000), lon: BASE.lon }) - 1000) < 2);
+  assert.equal(RL.formatMiles(1609.344 * 14.34), '14.3 mi');
+  var p = RL.emptyDay('p');
+  assert.equal(RL.addPoint(p, { t: T0, lat: BASE.lat, lon: BASE.lon, acc: 10 }), 'added');
+  assert.equal(RL.addPoint(p, { t: T0 + 2000, lat: BASE.lat + north(8), lon: BASE.lon, acc: 10 }), 'still');
+  assert.equal(RL.addPoint(p, { t: T0 + 4000, lat: BASE.lat + north(300), lon: BASE.lon, acc: 150 }), 'rejected:accuracy');
+  assert.equal(RL.addPoint(p, { t: T0 + 6000, lat: BASE.lat + 2, lon: BASE.lon, acc: 10 }), 'rejected:jump');
+  assert.equal(RL.addPoint(p, { t: T0 + 60000, lat: BASE.lat + north(500), lon: BASE.lon, acc: 10 }), 'added');
+  assert.ok(Math.abs(RL.pathMeters(p.points) - 500) < 3);
 
-  /* map fit */
-  var view = RL.fitView([A, north(A, 3000)], 380, 270, 30, 17, 9);
-  var p1 = RL.toScreen(A, view, 380, 270);
-  var p2 = RL.toScreen(north(A, 3000), view, 380, 270);
-  [p1, p2].forEach(function (q) { assert.ok(q.x >= 0 && q.x <= 380 && q.y >= 0 && q.y <= 270); });
-  assert.equal(RL.fitView([], 380, 270), null);
-  assert.deepEqual(Object.keys(RL.pruneDays({ a: 1, b: 2, c: 3 }, 2)), ['b', 'c']);
+  /* Packages loaded gates tracking */
+  assert.equal(RL.trackingActive({ startSet: true, loadedAt: null }, T0), false);
+  assert.equal(RL.trackingActive({ startSet: false, loadedAt: T0 }, T0), false);
+  assert.equal(RL.trackingActive({ startSet: true, loadedAt: T0 }, T0 + 3600000), true);
+  assert.equal(RL.trackingActive({ startSet: true, loadedAt: T0 - 86400000 }, T0), false);
+
+  /* station loading ignored, red light ignored, delivery stop with dwell + Stops Done bump */
+  var a = run(sim([{ stay: 900 }, { drive: 600 }, { stay: 12 }, { drive: 300 }, { stay: 84 }, { drive: 300 }]));
+  assert.equal(a.done, 1);
+  assert.equal(a.day.stops.length, 1);
+  assert.ok(a.day.stops[0].dwell >= 80 && a.day.stops[0].dwell <= 88, 'dwell ' + a.day.stops[0].dwell);
+  assert.equal(a.day.parks.length, 0);
+
+  /* a 30 s stop counts; a 15 s one does not */
+  assert.equal(run(sim([{ drive: 600 }, { stay: 30 }, { drive: 300 }])).done, 1);
+  assert.equal(run(sim([{ drive: 600 }, { stay: 14 }, { drive: 300 }])).done, 0);
+
+  /* hysteresis: one noisy fix 45 m away does not split a stop */
+  var h = run(sim([{ drive: 600 }, { stay: 120, spike: true }, { drive: 300 }]));
+  assert.equal(h.done, 1);
+  assert.ok(h.day.stops[0].dwell >= 115);
+
+  /* a split that does happen (2 bad fixes) is merged back: same spot, back within 15 s */
+  var eng = RL.newEngine();
+  var md = RL.emptyDay('m');
+  md.eng = eng;
+  var seq = [];
+  var t = T0;
+  var i;
+  for (i = 0; i < 40; i += 1) { t += 10000; seq.push({ t: t, lat: BASE.lat + north(400 + i * 10 * 10), lon: BASE.lon, acc: 8, speed: 10 }); }
+  var spot = BASE.lat + north(400 + 40 * 100 + 50);
+  for (i = 0; i < 20; i += 1) { t += 3000; seq.push({ t: t, lat: spot, lon: BASE.lon, acc: 8, speed: 0 }); }
+  t += 2000; seq.push({ t: t, lat: spot + north(40), lon: BASE.lon, acc: 30, speed: 0 });
+  t += 2000; seq.push({ t: t, lat: spot + north(42), lon: BASE.lon, acc: 30, speed: 0 });
+  for (i = 0; i < 12; i += 1) { t += 3000; seq.push({ t: t, lat: spot, lon: BASE.lon, acc: 8, speed: 0 }); }
+  for (i = 0; i < 10; i += 1) { t += 3000; seq.push({ t: t, lat: spot + north(100 + i * 30), lon: BASE.lon, acc: 8, speed: 10 }); }
+  var mdone = 0;
+  seq.forEach(function (r) { var res = RL.engineStep(eng, r); if (res.event) mdone += RL.applyEvent(md, res.event, []).deliveries; });
+  assert.equal(mdone, 1, 'merged into one stop');
+  assert.equal(md.stops.length, 1);
+  assert.ok(md.stops[0].dwell > 90);
+
+  /* poor accuracy is ignored for stop detection */
+  assert.equal(run(sim([{ drive: 600 }, { stay: 120, acc: 80 }, { drive: 300 }])).done, 0);
+  assert.equal(RL.engineStep(RL.newEngine(), { t: T0, lat: 1, lon: 1, acc: 70 }).status, 'weak');
+
+  /* classification: 6-10 min parked, 10-22 min 15m break, 23+ min lunch */
+  assert.equal(RL.classify(19), null);
+  assert.equal(RL.classify(20), 'delivery');
+  assert.equal(RL.classify(359), 'delivery');
+  assert.equal(RL.classify(360), 'park');
+  assert.equal(RL.classify(599), 'park');
+  assert.equal(RL.classify(600), 'break');
+  assert.equal(RL.classify(22 * 60), 'break');
+  assert.equal(RL.classify(23 * 60), 'lunch');
+  var day = run(sim([{ drive: 600 }, { stay: 8 * 60 }, { drive: 400 }, { stay: 14 * 60 }, { drive: 400 }, { stay: 30 * 60 }, { drive: 400 }]));
+  assert.equal(day.done, 0);
+  assert.deepEqual(day.day.parks.map(function (x) { return x.kind; }), ['park', 'break', 'lunch']);
+  assert.deepEqual(day.breaks.map(function (x) { return x.type; }), [15, 30]);
+
+  /* lunch matched to a Nearby food place within 200 m */
+  var lunchAt = day.day.parks[2];
+  var diner = { name: "Mary's Diner", lat: lunchAt.lat + north(60), lon: lunchAt.lon };
+  var far = { name: 'Far Pizza', lat: lunchAt.lat + north(900), lon: lunchAt.lon };
+  assert.equal(RL.matchPlace(lunchAt, [far, diner]).name, "Mary's Diner");
+  assert.equal(RL.matchPlace(lunchAt, [far]), null);
+  var matched = run(sim([{ drive: 600 }, { stay: 8 * 60 }, { drive: 400 }, { stay: 14 * 60 }, { drive: 400 }, { stay: 30 * 60 }, { drive: 400 }]), [far, diner]);
+  assert.equal(matched.day.parks[2].place, "Mary's Diner");
+  assert.equal(RL.parkLabel(matched.day.parks[2]), "Lunch · Mary's Diner");
+  assert.equal(RL.parkLabel(matched.day.parks[1]), '15m break');
+
+  /* averages + speech */
+  var mix = run(sim([{ drive: 600 }, { stay: 60 }, { drive: 300 }, { stay: 120 }, { drive: 300 }, { stay: 30 * 60 }, { drive: 300 }, { stay: 90 }, { drive: 300 }]), [{ name: "Mary's Diner", lat: BASE.lat + north(1500), lon: BASE.lon }]);
+  assert.equal(mix.sum.stops, 3);
+  assert.ok(Math.abs(mix.sum.avgDwellSec - 90) <= 4, 'avg ' + mix.sum.avgDwellSec);
+  assert.equal(mix.sum.breaks, 1);
+  assert.match(RL.speechText(mix.sum), /^You've driven \d+\.\d miles today with 3 stops, averaging 1 minute \d+ seconds per stop\. 1 break totaling 30 minutes, including a 30-minute lunch( at Mary's Diner)?\.$/);
+  assert.equal(RL.formatDwell(84), '1m 24s');
+  assert.equal(RL.formatDwell(42), '42s');
+
+  /* the live status line */
+  assert.equal(RL.pillText({ startSet: false }), 'Set start time');
+  assert.equal(RL.pillText({ startSet: true, loaded: false }), 'Waiting for load');
+  assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'off' }), 'GPS off');
+  assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'searching' }), 'Searching GPS');
+  assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'ok', atStop: true, dwellSec: 38 }), 'At stop · 0:38');
+  assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'ok', phase: 'route', avgDwellSec: 74 }), 'Auto · 1m 14s avg');
+
+  /* archive for Past Workdays: simplified path, summary kept */
+  var arch = RL.archiveDay(mix.day);
+  assert.equal(arch.arch, 1);
+  assert.ok(arch.path.length <= RL.C.ARCHIVE_POINTS);
+  assert.equal(arch.sum.stops, 3);
+  assert.equal(RL.drawable(arch).stops.length, 3);
+  var store = {};
+  store['2026-12-12'] = mix.day;
+  store['2026-12-13'] = RL.emptyDay('2026-12-13');
+  var tidy = RL.tidyStore(store, '2026-12-13');
+  assert.equal(tidy['2026-12-12'].arch, 1);
+  assert.ok(!tidy['2026-12-13'].arch);
+
+  /* map fit keeps everything on screen */
+  var view = RL.fitView([BASE, { lat: BASE.lat + north(3000), lon: BASE.lon }], 380, 260, 30, 17, 9);
+  [BASE, { lat: BASE.lat + north(3000), lon: BASE.lon }].forEach(function (q) {
+    var s = RL.toScreen(q, view, 380, 260);
+    assert.ok(s.x >= 0 && s.x <= 380 && s.y >= 0 && s.y <= 260);
+  });
 
   /* shipping checks */
   var swSrc = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-  assert.match(swSrc, /route-log\.js/);
-  assert.match(swSrc, /route-map\.js/);
-  var htmlRT = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(htmlRT, /id="route-speak"/);
+  ['route-log.js', 'route-map.js', 'book.js'].forEach(function (f) { assert.ok(swSrc.indexOf(f) > 0, f); });
+  var htmlV19 = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(htmlV19, /id="load-btn"/);
+  assert.match(htmlV19, /id="book"/);
+  assert.doesNotMatch(htmlV19, /auto-stop toggle|id="auto-toggle"|route-pk|route-note/i);
+  var mainHtml = htmlV19.slice(htmlV19.indexOf('<main'), htmlV19.indexOf('</main>'));
+  assert.doesNotMatch(mainHtml, /id="stop-inc"|id="stop-dec"|id="radar-panel"|id="clear-day"|id="mileage"|id="break-log"/);
+  var setHtml = htmlV19.slice(htmlV19.indexOf('id="tab-set"'));
+  assert.ok(setHtml.indexOf('id="clear-day"') < setHtml.indexOf('id="mileage"'));
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'route-map.js'), 'utf8') + fs.readFileSync(path.join(root, 'route-log.js'), 'utf8'), /fetch\(|XMLHttpRequest|sendBeacon/);
 })();
 
