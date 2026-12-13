@@ -58,7 +58,7 @@
         return;
       }
       navigator.geolocation.getCurrentPosition(function (p) {
-        pos = { lat: p.coords.latitude, lon: p.coords.longitude, at: Date.now() };
+        pos = { lat: p.coords.latitude, lon: p.coords.longitude, at: Date.now(), acc: p.coords.accuracy };
         posState = 'ok';
         writeJson(POS_KEY, pos);
         resolve(pos);
@@ -1038,6 +1038,8 @@
     update: updateNearby,
     themeChanged: function () { refreshRadar(false); },
     position: function () { return pos; },
+    getPosition: getPosition,
+    nearFood: function () { return near.data && near.data.groups && near.data.groups.food ? near.data.groups.food : []; },
     panel: panelOpen,
     setPanel: savePanel,
     testChime: function () { unlockAudio(); chime(); }

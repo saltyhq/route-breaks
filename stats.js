@@ -70,7 +70,8 @@
       done: isCount(e.done) ? Math.min(e.done, e.stops) : 0,
       startMinutes: isCount(e.startMinutes, 1439) ? e.startMinutes : null,
       shiftMinutes: isCount(e.shiftMinutes, 1440) ? e.shiftMinutes : null,
-      breaks: cleanBreaks(e.breaks)
+      breaks: cleanBreaks(e.breaks),
+      miles: typeof e.miles === 'number' && isFinite(e.miles) && e.miles >= 0 && e.miles <= 2000 ? Math.round(e.miles * 10) / 10 : null
     };
   }
 
@@ -101,6 +102,7 @@
     for (i = 0; i < list.length; i += 1) {
       if (list[i].date === c.date) {
         if (keepBreaks) c.breaks = list[i].breaks;
+        if (c.miles == null) c.miles = list[i].miles;
         list[i] = c;
         return list;
       }

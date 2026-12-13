@@ -100,6 +100,36 @@
       </div>
     </section>
 
+    <section id="route-panel" class="radar route-panel" aria-label="Today's route">
+      <button type="button" id="route-btn" class="radar-head" aria-expanded="false" aria-controls="route-body">
+        <span class="panel-title">Route</span>
+        <span id="route-glance" class="route-glance">0.0 mi · 0 stops</span>
+        <span class="chev" aria-hidden="true">›</span>
+      </button>
+      <div id="route-body" class="route-body" hidden>
+        <div id="route-sum" class="rt-sum"></div>
+        <div id="route-map" class="rt-map">
+          <div id="route-tiles" class="rt-tiles"></div>
+          <svg id="route-svg" class="rt-svg" role="img" aria-label="Today's driven route"></svg>
+          <p id="route-empty" class="rt-empty" hidden></p>
+        </div>
+        <div id="route-detail" class="rt-detail" hidden>
+          <p class="rt-detail-line"><b id="route-detail-head"></b><span id="route-detail-sub"></span></p>
+          <div id="route-detail-form" class="rt-form">
+            <label class="rt-f-pk">Pkgs<input id="route-pk" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+            <label class="rt-f-note">Note<input id="route-note" maxlength="60" autocomplete="off" placeholder="Front porch"></label>
+            <button type="button" id="route-save" class="rt-btn rt-save">Save</button>
+          </div>
+        </div>
+        <ul id="route-list" class="rt-list"></ul>
+        <div class="rt-actions">
+          <button type="button" id="route-speak" class="rt-btn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg><span>Read aloud</span></button>
+          <button type="button" id="route-clear" class="rt-btn rt-clear">Clear track</button>
+        </div>
+        <p id="route-status" class="rt-status" aria-live="polite"></p>
+      </div>
+    </section>
+
     <div class="more">
     <details class="settings" id="settings">
       <summary>Route &amp; settings</summary>
@@ -196,6 +226,8 @@
   <script src="./geo.js"></script>
   <script src="./extras.js"></script>
   <script src="./stats.js"></script>
+  <script src="./route-log.js"></script>
+  <script src="./route-map.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

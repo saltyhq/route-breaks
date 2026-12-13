@@ -485,10 +485,15 @@
   function nudge(delta) {
     var plan = getPlan();
     if (!plan) return;
+    var prev = state.currentStop == null ? 0 : state.currentStop;
     var next = state.currentStop == null ? (delta > 0 ? 1 : 0) : state.currentStop + delta;
     if (next < 0) next = 0;
     if (next > plan.stops) next = plan.stops;
     state.currentStop = next;
+    if (globalThis.RouteMap) {
+      if (next > prev) { for (var n = prev + 1; n <= next; n += 1) RouteMap.delivery(n); }
+      else if (next < prev) RouteMap.undoTo(next);
+    }
     persist();
     logToday();
     renderNow();
@@ -666,7 +671,8 @@
       packages: state.packages,
       done: state.currentStop == null ? 0 : state.currentStop,
       startMinutes: state.startMinutes,
-      shiftMinutes: Math.round(state.shiftHours * 60)
+      shiftMinutes: Math.round(state.shiftHours * 60),
+      miles: globalThis.RouteMap ? RouteMap.milesFor(state.day) : null
     });
     saveShifts();
     renderHistory();
@@ -701,7 +707,7 @@
     shifts.slice(-5).reverse().forEach(function (e) {
       var li = el('li', 'hist-row');
       li.appendChild(el('span', 'h-date', RS.shortDate(e.date)));
-      var nums = el('span', 'h-nums', e.stops + ' stops' + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs'));
+      var nums = el('span', 'h-nums', e.stops + ' stops' + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs') + (e.miles == null ? '' : ' · ' + e.miles.toFixed(1) + ' mi'));
       var bt = RS.breaksText(e);
       if (bt) {
         var bs = RS.breakSummary(e);
@@ -1019,6 +1025,7 @@
     var icon = theme === 'night' ? '☾' : '☀';
     els.theme.textContent = state.theme === 'auto' ? 'Auto ' + icon : (theme === 'night' ? 'Night ' : 'Day ') + icon;
     if (changed && globalThis.RouteExtras) RouteExtras.themeChanged();
+    if (changed && globalThis.RouteMap) RouteMap.refresh();
   }
 
   function startExtras() {
@@ -1028,6 +1035,7 @@
       sound: function () { return state.sound; }
     });
     updateExtras();
+    if (globalThis.RouteMap) RouteMap.init({ onChange: logToday });
   }
 
   function updateExtras() {
