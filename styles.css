@@ -1720,3 +1720,19 @@ html { overscroll-behavior: none; }
 .dispatch:active { background: var(--card2); }
 .dispatch-txt { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.1; }
 .dispatch small { font-size: 12px; font-weight: 650; color: var(--muted); letter-spacing: 0.02em; }
+
+/* ============ v22: tap Done to open the -/+ adjuster (portrait + landscape) ============ */
+.adj-main, .app.is-stopped .adj-main:not([hidden]) { display: none; }
+body #stepper.adj-main.is-open { display: flex !important;
+  display: flex; position: fixed; z-index: 30; width: auto; margin: 0; gap: 8px; padding: 6px;
+  border-radius: 18px; background: var(--card); border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(8, 14, 22, 0.22);
+}
+.adj-main.is-open .adj-btn { flex: none; width: 76px; height: 56px; border-radius: 14px; font-size: 32px; background: var(--card2); color: var(--prime); }
+@media (orientation: landscape) and (min-width: 640px) {
+  .adj-main, .app.is-stopped .adj-main:not([hidden]) { display: none !important; }
+  body #stepper.adj-main.is-open { display: flex !important; }
+  .adj-main.is-open .adj-btn { width: 84px; height: 54px; font-size: 32px; }
+}
+.tl-row.is-fix .tl-val { color: var(--faint); font-weight: 700; }
+.tl-row.is-fix { cursor: default; }

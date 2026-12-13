@@ -464,7 +464,7 @@ assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v21/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v22/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -926,5 +926,39 @@ var RL = require('../route-log.js');
   /* end of shift: on track = all stops */
   assert.equal(Math.round(RL.onTrack(Object.assign({}, base, { done: 170 }), at(18)).target), 170);
   assert.equal(RL.onTrack({ loadedAt: null, endMs: at(17), stops: 100 }, at(10)), null);
+})();
+
+/* ---------- v22: manual corrections are offsets; pins untouched ---------- */
+(function () {
+  var H = 3600000;
+  var L = new Date(2026, 11, 13, 8, 0, 0).getTime();
+  var d = RL.emptyDay('2026-12-13');
+  d.loadedAt = L; d.doneAtLoad = 0; d.doneLog = [];
+  for (var i = 1; i <= 100; i += 1) {
+    var t = L + i * H / 25;
+    d.stops.push({ n: i, arr: t - 60000, dep: t, dwell: 60, lat: 41.55 + i * 0.001, lon: -73.05 });
+    RL.logDone(d, t, i);
+  }
+  var pins = JSON.stringify(d.stops);
+  var logBefore = JSON.stringify(d.doneLog);
+  var now = L + 4 * H + 60000;
+  RL.applyOffset(d, 100, 103, now);
+  assert.equal(JSON.stringify(d.stops), pins);
+  assert.equal(JSON.stringify(d.doneLog.slice(0, -1)), logBefore);
+  assert.equal(RL.doneAt(d, now), 103);
+  assert.equal(RL.doneAt(d, L + 2 * H), 50);
+  assert.deepEqual(d.corrections.map(function (c) { return c[1]; }), [3]);
+  RL.applyOffset(d, 103, 102, now + 30000);
+  assert.deepEqual(d.corrections.map(function (c) { return c[1]; }), [2]);
+  RL.applyOffset(d, 102, 101, now + 10 * 60000);
+  assert.deepEqual(d.corrections.map(function (c) { return c[1]; }), [2, -1]);
+  RL.applyOffset(d, 101, 102, now + 10 * 60000 + 5000);
+  assert.deepEqual(d.corrections.map(function (c) { return c[1]; }), [2]);
+  var c = RL.cleanDay(JSON.parse(JSON.stringify(d)), '2026-12-13');
+  assert.deepEqual(c.corrections, d.corrections);
+  assert.equal(c.stops.length, 100);
+  assert.equal(RL.drawable(c).corrections.length, 1);
+  var v21 = RL.cleanDay({ date: 'x', v: 2, loadedAt: L, stops: [], parks: [] }, 'x');
+  assert.equal(v21.corrections, undefined);
 })();
 console.log('all tests passed');

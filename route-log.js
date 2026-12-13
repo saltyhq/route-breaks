@@ -111,6 +111,10 @@
     if (Number.isInteger(raw.packages) && raw.packages >= 0) d.packages = raw.packages;
     if (Number.isInteger(raw.totalStops) && raw.totalStops > 0) d.totalStops = raw.totalStops;
     if (Number.isInteger(raw.done) && raw.done >= 0) d.done = raw.done;
+    /* v22: manual corrections as offsets (pins untouched) */
+    if (Array.isArray(raw.corrections)) {
+      d.corrections = raw.corrections.filter(function (c) { return Array.isArray(c) && num(c[0]) && Number.isInteger(c[1]) && c[1] !== 0; }).slice(-100);
+    }
     return d;
   }
 
@@ -470,10 +474,11 @@
       return {
         path: day.path.map(function (p) { return { lat: p[0], lon: p[1] }; }),
         stops: day.stops.map(function (s, i) { return { n: i + 1, lat: s[0], lon: s[1], dwell: s[2], arr: s[3], est: s[4] === 1 ? 1 : 0, man: s[4] === 2 ? 1 : 0 }; }),
-        parks: day.parks
+        parks: day.parks,
+        corrections: []
       };
     }
-    return { path: day.points, stops: day.stops, parks: day.parks };
+    return { path: day.points, stops: day.stops, parks: day.parks, corrections: day.corrections || [] };
   }
 
   /* Keeps today and the last KEEP_DAYS days; archives every day that isn't today. */
@@ -517,6 +522,27 @@
     var v = baseDone(day);
     (day.doneLog || []).forEach(function (x) { if (x[0] <= t) v = x[1]; });
     return v;
+  }
+
+  /* v22: a manual change is an offset on top of the GPS count. The done log just steps to the new
+   * value at now; earlier history and every GPS pin (with its timestamp) stay as they were.
+   * Taps within 2 min merge into one Logbook correction entry. */
+  function applyOffset(day, oldDone, newDone, now) {
+    if (!Array.isArray(day.doneLog)) day.doneLog = [];
+    logDone(day, now, newDone);
+    day.mismatchSince = null;
+    var delta = newDone - oldDone;
+    if (!delta) return;
+    if (!Array.isArray(day.corrections)) day.corrections = [];
+    var last = day.corrections[day.corrections.length - 1];
+    if (last && now - last[2] <= 120000) {
+      last[1] += delta;
+      last[2] = now;
+      if (!last[1]) day.corrections.pop();
+    } else {
+      day.corrections.push([now, delta, now]);
+    }
+    if (day.corrections.length > 100) day.corrections.splice(0, day.corrections.length - 100);
   }
 
   function logDone(day, t, done) {
@@ -779,6 +805,7 @@
     expectedDone: expectedDone,
     countCheck: countCheck,
     rescaleDoneLog: rescaleDoneLog,
+    applyOffset: applyOffset,
     estimateGap: estimateGap,
     addEstimated: addEstimated,
     removeStop: removeStop,

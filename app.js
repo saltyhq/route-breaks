@@ -346,7 +346,7 @@
     els.leftSub.textContent = 'on route';
     if (document.activeElement !== els.left) els.left.value = String(Math.max(0, plan.stops - done));
     els.stats.hidden = false;
-    els.stepper.hidden = false;
+    if (!els.stepper.classList.contains('is-open')) els.stepper.hidden = true;
     if (document.activeElement !== els.currentStop) {
       els.currentStop.value = state.currentStop == null ? '' : String(state.currentStop);
     }
@@ -588,6 +588,7 @@
     if (next > plan.stops) next = plan.stops;
     state.currentStop = next;
     if (next !== prev && globalThis.RouteMap) RouteMap.correct(prev, next);
+    if (!els.stepper.hidden) armAdjuster();
     buzz(8);
     persist();
     logToday();
@@ -663,7 +664,10 @@
       if (!press) return;
       if (ev && ev.type === 'pointermove' && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 12) return;
       window.clearTimeout(press.t);
+      var tapped = ev && ev.type === 'pointerup' && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 12;
       press = null;
+      /* v22: a single tap on Done opens the -/+ adjuster */
+      if (tapped) openAdjuster();
     }
     ['pointerup', 'pointercancel', 'pointerleave', 'pointermove'].forEach(function (n) { els.doneStat.addEventListener(n, cancel); });
     els.doneStat.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
@@ -685,6 +689,55 @@
     });
     /* a quiet "Check count?" on the status line opens the same pad */
     els.pill.addEventListener('click', function () { if (els.pill.getAttribute('data-tone') === 'check') openPad(); });
+  }
+
+  /* ---------- v22: tap Done -> compact -/+ adjuster (auto-hides after 5 s idle or a tap elsewhere) ---------- */
+  var adjuster = { timer: 0 };
+  function placeAdjuster() {
+    var r = els.doneStat.getBoundingClientRect();
+    var s = els.stepper;
+    var w = s.offsetWidth, h = s.offsetHeight;
+    var land = window.matchMedia('(orientation: landscape) and (min-width: 640px)').matches;
+    var left, top;
+    if (land) {
+      /* inside the Done card, centred under the number */
+      left = r.left + (r.width - w) / 2;
+      top = r.bottom - h - 14;
+    } else {
+      left = r.right - w;
+      top = r.bottom + 6;
+    }
+    var safeR = 12, safeL = 12;
+    left = Math.max(safeL, Math.min(left, window.innerWidth - w - safeR));
+    top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
+    s.style.left = Math.round(left) + 'px';
+    s.style.top = Math.round(top) + 'px';
+  }
+  function armAdjuster() {
+    window.clearTimeout(adjuster.timer);
+    adjuster.timer = window.setTimeout(closeAdjuster, 5000);
+  }
+  function openAdjuster() {
+    if (!getPlan() || !els.pad.hidden) return;
+    els.stepper.hidden = false;
+    els.stepper.classList.add('is-open');
+    placeAdjuster();
+    armAdjuster();
+    buzz(8);
+  }
+  function closeAdjuster() {
+    window.clearTimeout(adjuster.timer);
+    els.stepper.classList.remove('is-open');
+    els.stepper.hidden = true;
+  }
+  function bindAdjuster() {
+    document.addEventListener('pointerdown', function (ev) {
+      if (els.stepper.hidden) return;
+      if (els.stepper.contains(ev.target)) { armAdjuster(); return; }
+      closeAdjuster();
+    }, true);
+    window.addEventListener('resize', function () { if (!els.stepper.hidden) placeAdjuster(); });
+    window.addEventListener('scroll', function () { if (!els.stepper.hidden) closeAdjuster(); }, true);
   }
 
   function bindStepper(button, delta) {
@@ -1146,6 +1199,7 @@
       else removeShift(btn.getAttribute('data-date'));
     });
     bindStepper(els.dec, -1);
+    bindAdjuster();
     bindStepper(els.inc, 1);
     bindPad();
     els.loadBtn.addEventListener('click', onLoaded);

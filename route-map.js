@@ -248,7 +248,7 @@
     if (!inited) return;
     var d = today();
     if (!num(d.loadedAt)) return;
-    RL.rescaleDoneLog(d, oldDone, newDone, Date.now());
+    RL.applyOffset(d, oldDone, newDone, Date.now());
     shift.done = newDone;
     d.done = newDone;
     save(true);
@@ -543,13 +543,14 @@
   function renderList(data) {
     var rows = [];
     data.stops.forEach(function (s) { rows.push({ t: s.arr, type: 'stop', id: s.n, label: 'Stop ' + s.n, val: s.est ? 'estimated' : s.man ? 'added' : RL.formatDwell(s.dwell), slow: !s.est && !s.man && s.dwell > RL.C.SLOW_STOP_S, est: s.est }); });
+    (data.corrections || []).forEach(function (c) { rows.push({ t: c[0], type: 'fix', id: c[0], label: 'Corrected', val: (c[1] > 0 ? '+' : '\u2212') + Math.abs(c[1]), fix: true }); });
     data.parks.forEach(function (p) { rows.push({ t: p.arr, type: 'park', id: p.arr, label: RL.parkLabel(p), val: Math.round(p.dwell / 60) + ' min', park: true }); });
     rows.sort(function (a, b) { return b.t - a.t; });
     els.list.replaceChildren();
     els.list.hidden = !rows.length;
     rows.slice(0, 60).forEach(function (r) {
       var li = el('li');
-      var b = el('button', 'tl-row' + (r.park ? ' is-park' : '') + (r.slow ? ' is-slow' : '') + (r.est ? ' is-est' : '') + (sel && sel.type === r.type && sel.id === r.id ? ' is-sel' : ''));
+      var b = el('button', 'tl-row' + (r.park ? ' is-park' : '') + (r.slow ? ' is-slow' : '') + (r.est ? ' is-est' : '') + (r.fix ? ' is-fix' : '') + (sel && sel.type === r.type && sel.id === r.id ? ' is-sel' : ''));
       b.type = 'button';
       b.setAttribute('data-type', r.type);
       b.setAttribute('data-id', String(r.id));
@@ -716,7 +717,7 @@
       });
       els.list.addEventListener('click', function (ev) {
         var b = ev.target.closest ? ev.target.closest('.tl-row') : null;
-        if (b) select(b.getAttribute('data-type'), Number(b.getAttribute('data-id')));
+        if (b && b.getAttribute('data-type') !== 'fix') select(b.getAttribute('data-type'), Number(b.getAttribute('data-id')));
       });
       els.days.addEventListener('click', function (ev) {
         var b = ev.target.closest ? ev.target.closest('.day-card') : null;
