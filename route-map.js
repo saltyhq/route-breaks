@@ -25,6 +25,8 @@
   var renderQueued = false;
   var els = {};
   var inited = false;
+  var resumed = false;
+  var catching = false;
 
   /* ---------- storage ---------- */
 
@@ -73,16 +75,36 @@
   function active() { return RL.trackingActive(shift, Date.now()); }
 
   function setShift(s) {
-    shift = { startSet: Boolean(s.startSet), loadedAt: typeof s.loadedAt === 'number' ? s.loadedAt : null };
+    shift = {
+      startSet: Boolean(s.startSet), loadedAt: typeof s.loadedAt === 'number' ? s.loadedAt : null,
+      done: Number.isInteger(s.done) ? s.done : 0,
+      packages: Number.isInteger(s.packages) ? s.packages : null,
+      totalStops: Number.isInteger(s.totalStops) ? s.totalStops : null
+    };
     if (!inited) return;
     var d = today();
     if (active()) {
-      if (d.loadedAt !== shift.loadedAt) {
+      var fresh = d.loadedAt !== shift.loadedAt;
+      if (fresh) {
         d.loadedAt = shift.loadedAt;
         d.eng = RL.newEngine();
-        save(true);
+        d.doneAtLoad = shift.done;
+        d.doneLog = [];
+        d.mismatchSince = null;
       }
+      /* v19 -> v20: no anchor yet, so keep today's count as GPS stops + the manual difference */
+      if (!Number.isInteger(d.doneAtLoad)) d.doneAtLoad = Math.max(0, shift.done - d.stops.length);
+      if (!Array.isArray(d.doneLog) || !d.doneLog.length) {
+        d.doneLog = [];
+        d.stops.slice().sort(function (a, b) { return a.dep - b.dep; }).forEach(function (st, i) { d.doneLog.push([st.dep, d.doneAtLoad + i + 1]); });
+      }
+      d.done = shift.done;
+      d.packages = shift.packages;
+      d.totalStops = shift.totalStops;
+      RL.logDone(d, Date.now(), shift.done);
+      if (fresh) save(true); else dirty = true;
       startWatch();
+      if (!resumed) { resumed = true; window.setTimeout(function () { catchUp(); }, 600); }
     } else {
       stopWatch();
     }
@@ -138,6 +160,11 @@
   function feed(r) {
     if (!inited || !active()) return null;
     var d = today();
+    /* first fix after iOS paused the app: estimate the gap before resuming the engine */
+    if (!r._catch && !catching && d.eng && d.eng.lastT && r.t - d.eng.lastT >= 60000) {
+      catchUp({ lat: r.lat, lon: r.lon, acc: r.acc, speed: r.speed, t: r.t });
+      return { status: 'catchup', event: null, change: null };
+    }
     if (!d.eng) d.eng = RL.newEngine();
     gps.lastFix = Date.now();
     var good = !(typeof r.acc === 'number' && r.acc > RL.C.STOP_ACC_M);
@@ -180,13 +207,103 @@
     };
   }
 
+  function countHint(st) {
+    if (!st.loaded) return false;
+    var d = today();
+    var now = Date.now();
+    var exp = RL.expectedDone(d, now);
+    var chk = RL.countCheck(d.mismatchSince, shift.done, exp, now);
+    if (chk.since !== d.mismatchSince) { d.mismatchSince = chk.since; dirty = true; }
+    return chk.hint;
+  }
+
   function renderPill() {
     if (!els.pill) return;
     var st = pillState();
-    var text = RL.pillText(st);
+    var hint = countHint(st);
+    var text = hint && st.gps === 'ok' && !st.atStop ? 'Check count?' : RL.pillText(st);
     if (els.pill.textContent !== text) els.pill.textContent = text;
-    var tone = !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : 'auto';
+    var tone = !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : text === 'Check count?' ? 'check' : 'auto';
     els.pill.setAttribute('data-tone', tone);
+    /* the −/+ under Done shows only while he's stopped (or GPS can't tell) */
+    var app = document.querySelector('.app');
+    if (app) app.classList.toggle('is-stopped', Boolean(st.startSet && (st.atStop || !st.loaded || st.gps !== 'ok')));
+  }
+
+  /* A manual correction (stepper or pad) becomes the new anchor; pace re-learns from it. */
+  function correct(oldDone, newDone) {
+    if (!inited) return;
+    var d = today();
+    if (!num(d.loadedAt)) return;
+    RL.rescaleDoneLog(d, oldDone, newDone, Date.now());
+    shift.done = newDone;
+    d.done = newDone;
+    save(true);
+    renderPill();
+  }
+
+  function num(n) { return typeof n === 'number' && isFinite(n); }
+
+  /*
+   * Back after iOS paused the app (or reloaded it): estimate stops made while GPS was off.
+   * fix: optional { lat, lon, t } (tests); otherwise a fresh high-accuracy position.
+   */
+  function catchUp(fix) {
+    if (!inited || !active() || catching) return Promise.resolve(0);
+    var d = today();
+    var lastT = d.eng && d.eng.lastT ? d.eng.lastT : (d.points.length ? d.points[d.points.length - 1].t : 0);
+    var from = d.points.length ? d.points[d.points.length - 1] : null;
+    if (d.eng && d.eng.stop) from = { lat: d.eng.stop.lat, lon: d.eng.stop.lon, t: lastT };
+    var now = fix && num(fix.t) ? fix.t : Date.now();
+    if (!lastT || !from || now - lastT < 60000) return Promise.resolve(0);
+    catching = true;
+    var got = fix ? Promise.resolve(fix) : new Promise(function (resolve) {
+      try {
+        navigator.geolocation.getCurrentPosition(function (p) {
+          resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, speed: p.coords.speed, t: Date.now() });
+        }, function () { resolve(null); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+      } catch (err) { resolve(null); }
+    });
+    return got.then(function (pos) {
+      catching = false;
+      if (!pos || (num(pos.acc) && pos.acc > RL.C.PATH_ACC_M)) return 0;
+      var t1 = num(pos.t) ? pos.t : Date.now();
+      if (d.eng && d.eng.lastT >= t1 - 60000) return 0; /* another fix already resumed tracking */
+      var moved = RL.haversine(from, pos);
+      var pace = RL.learnPace(d, lastT).pace;
+      var n = RL.estimateGap({ gapSec: (t1 - lastT) / 1000, rollingGapSec: RL.rollingSec({ parks: d.parks, eng: null }, lastT, t1), movedM: moved, pace: pace });
+      if (n > 0) {
+        RL.addEstimated(d, n, from, pos, lastT, t1);
+        hooks.onDelivery(n);
+        save(true);
+      }
+      /* never estimate the same gap twice, even if this fix is too weak for the engine */
+      if (d.eng) d.eng.lastT = Math.max(d.eng.lastT || 0, t1 - 1);
+      /* the engine resumes from the new spot; a stop still open from before the gap closes at its last fix */
+      feed({ t: t1, lat: pos.lat, lon: pos.lon, acc: pos.acc, speed: pos.speed, _catch: true });
+      queueRender();
+      return n;
+    });
+  }
+
+  function unStop(n) {
+    var d = today();
+    if (!RL.removeStop(d, n)) return;
+    sel = null;
+    hooks.onDelivery(-1);
+    save(true);
+    render();
+  }
+
+  function addMissed() {
+    var d = today();
+    var where = d.points.length ? d.points[d.points.length - 1] : (globalThis.RouteExtras && RouteExtras.position ? RouteExtras.position() : null);
+    if (!where) { els.status.textContent = 'No location yet for a missed stop.'; return; }
+    RL.addManualStop(d, where, Date.now());
+    hooks.onDelivery(1);
+    save(true);
+    render();
+    els.status.textContent = 'Added a missed stop';
   }
 
   /* ---------- drawing ---------- */
@@ -299,8 +416,8 @@
     stops.forEach(function (s) {
       var q = proj(s);
       var on = opts.sel && opts.sel.type === 'stop' && opts.sel.id === s.n;
-      var slow = s.dwell > RL.C.SLOW_STOP_S;
-      var g = svgEl('g', { class: 'rt-pin' + (slow ? ' is-slow' : '') + (on ? ' is-sel' : ''), 'data-stop': String(s.n), transform: 'translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')' });
+      var slow = !s.est && !s.man && s.dwell > RL.C.SLOW_STOP_S;
+      var g = svgEl('g', { class: 'rt-pin' + (s.est ? ' is-est' : s.man ? ' is-man' : slow ? ' is-slow' : '') + (on ? ' is-sel' : ''), 'data-stop': String(s.n), transform: 'translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')' });
       g.appendChild(svgEl('circle', { r: on ? 12 : small ? 6.5 : 8.5, class: 'rt-pin-dot' }));
       if (!small || on) {
         var t = svgEl('text', { y: 3.1, 'text-anchor': 'middle', class: 'rt-pin-num', 'font-size': String(s.n > 99 ? 7 : 8.5) });
@@ -350,10 +467,16 @@
   /* ---------- Logbook: today ---------- */
 
   function kpis(host, sum) {
+    var d = today();
+    var done = shift.done != null && active() ? shift.done : sum.stops;
+    var rolling = num(d.loadedAt) ? RL.rollingSec(d, d.loadedAt, Date.now()) : sum.rollingSec;
+    var rt = RL.rates({ rollingSec: rolling, done: done, packages: shift.packages, totalStops: shift.totalStops });
     var cells = [
       [sum.miles.toFixed(1), 'Miles'],
-      [String(sum.stops), 'Stops'],
+      [String(done), 'Stops'],
       [sum.avgDwellSec == null ? '—' : RL.formatDwell(sum.avgDwellSec), 'Avg / stop'],
+      [rt.stopsPerHour == null ? '—' : rt.stopsPerHour.toFixed(1), 'Stops / hr'],
+      [rt.pkgsPerHour == null ? '—' : rt.pkgsPerHour.toFixed(1), 'Pkgs / hr'],
       [RL.formatDwell(sum.stoppedSec).replace(/ 0?0s$/, ''), 'Stopped']
     ];
     host.replaceChildren();
@@ -372,7 +495,8 @@
     if (!s) return '';
     if (s.type === 'stop') {
       var st = findStop(data, s.id);
-      return st ? 'Stop ' + st.n + ' · ' + fmtTime(st.arr) + ' · ' + RL.formatDwell(st.dwell) : '';
+      if (!st) return '';
+      return 'Stop ' + st.n + ' · ' + fmtTime(st.arr) + ' · ' + (st.est ? 'estimated' : st.man ? 'added' : RL.formatDwell(st.dwell));
     }
     var p = findPark(data, s.id);
     return p ? RL.parkLabel(p) + ' · ' + fmtTime(p.arr) + '–' + fmtTime(p.dep) + ' · ' + Math.round(p.dwell / 60) + ' min' : '';
@@ -397,21 +521,22 @@
     drawMap(els.map, data, { sel: sel, cur: active() ? last : null, emptyText: active() ? 'Driving starts the map.' : 'Tap Packages loaded to start tracking.' });
     var text = detailText(data, sel);
     els.detail.hidden = !text;
-    els.detail.textContent = text;
+    els.detailText.textContent = text;
+    els.unstop.hidden = !(sel && sel.type === 'stop');
     renderList(data);
     renderDays();
   }
 
   function renderList(data) {
     var rows = [];
-    data.stops.forEach(function (s) { rows.push({ t: s.arr, type: 'stop', id: s.n, label: 'Stop ' + s.n, val: RL.formatDwell(s.dwell), slow: s.dwell > RL.C.SLOW_STOP_S }); });
+    data.stops.forEach(function (s) { rows.push({ t: s.arr, type: 'stop', id: s.n, label: 'Stop ' + s.n, val: s.est ? 'estimated' : s.man ? 'added' : RL.formatDwell(s.dwell), slow: !s.est && !s.man && s.dwell > RL.C.SLOW_STOP_S, est: s.est }); });
     data.parks.forEach(function (p) { rows.push({ t: p.arr, type: 'park', id: p.arr, label: RL.parkLabel(p), val: Math.round(p.dwell / 60) + ' min', park: true }); });
     rows.sort(function (a, b) { return b.t - a.t; });
     els.list.replaceChildren();
     els.list.hidden = !rows.length;
     rows.slice(0, 60).forEach(function (r) {
       var li = el('li');
-      var b = el('button', 'tl-row' + (r.park ? ' is-park' : '') + (r.slow ? ' is-slow' : '') + (sel && sel.type === r.type && sel.id === r.id ? ' is-sel' : ''));
+      var b = el('button', 'tl-row' + (r.park ? ' is-park' : '') + (r.slow ? ' is-slow' : '') + (r.est ? ' is-est' : '') + (sel && sel.type === r.type && sel.id === r.id ? ' is-sel' : ''));
       b.type = 'button';
       b.setAttribute('data-type', r.type);
       b.setAttribute('data-id', String(r.id));
@@ -460,7 +585,16 @@
     });
   }
 
+  var histCache = null;
+  function historyFor(date) {
+    if (!histCache) { try { histCache = JSON.parse(localStorage.getItem('route-breaks.history')) || []; } catch (err) { histCache = []; } }
+    var f = null;
+    (Array.isArray(histCache) ? histCache : []).forEach(function (e) { if (e && e.date === date) f = e; });
+    return f;
+  }
+
   function renderDays() {
+    histCache = null;
     var keys = Object.keys(all).filter(function (k) { return k !== dayKeyNow && all[k] && all[k].arch; }).sort().reverse();
     els.days.replaceChildren();
     els.daysEmpty.hidden = keys.length > 0;
@@ -476,9 +610,18 @@
       b.appendChild(thumbSvg(data, 84, 64));
       var info = el('span', 'day-info');
       info.appendChild(el('span', 'day-date', shortDate(k)));
-      var facts = [s.hours.toFixed(1) + ' h', s.miles.toFixed(1) + ' mi', s.stops + ' stops'];
+      var hist = historyFor(k);
+      var doneN = Number.isInteger(s.done) ? s.done : hist && Number.isInteger(hist.done) && hist.done > 0 ? hist.done : s.stops;
+      var rollS = num(s.rollingSec) ? s.rollingSec : Math.max(0, s.hours * 3600 - (d.parks || []).reduce(function (a, p) { return a + (p.dwell || 0); }, 0));
+      var rt = RL.rates({ rollingSec: rollS, done: doneN, packages: num(s.packages) ? s.packages : hist ? hist.packages : null, totalStops: num(s.totalStops) ? s.totalStops : hist ? hist.stops : null });
+      var facts = [s.hours.toFixed(1) + ' h', s.miles.toFixed(1) + ' mi', doneN + ' stops'];
       info.appendChild(el('span', 'day-facts', facts.join(' · ')));
-      info.appendChild(el('span', 'day-sub', (s.avgDwellSec == null ? '' : RL.formatDwell(s.avgDwellSec) + ' avg / stop') + (s.lunch ? (s.avgDwellSec == null ? '' : ' · ') + 'Lunch' + (s.lunch.place ? ' · ' + s.lunch.place : '') : '')));
+      var subs = [];
+      if (s.avgDwellSec != null) subs.push(RL.formatDwell(s.avgDwellSec) + ' avg');
+      if (rt.stopsPerHour != null) subs.push(rt.stopsPerHour.toFixed(1) + ' stops/hr');
+      if (rt.pkgsPerHour != null) subs.push(rt.pkgsPerHour.toFixed(1) + ' pkgs/hr');
+      info.appendChild(el('span', 'day-sub', subs.join(' · ')));
+      if (s.lunch) info.appendChild(el('span', 'day-sub', 'Lunch' + (s.lunch.place ? ' · ' + s.lunch.place : '')));
       b.appendChild(info);
       b.appendChild(el('span', 'chev', '›'));
       li.appendChild(b);
@@ -540,6 +683,7 @@
     Object.keys(options || {}).forEach(function (k) { if (typeof options[k] === 'function') hooks[k] = options[k]; });
     els = {
       pill: $('auto-pill'), today: $('today-card'), kpis: $('today-kpis'), map: $('route-map'), detail: $('route-detail'),
+      detailText: $('route-detail-text'), unstop: $('route-unstop'), addstop: $('route-addstop'),
       list: $('route-list'), speak: $('route-speak'), clear: $('route-clear'), status: $('route-status'),
       days: $('days'), daysEmpty: $('days-empty')
     };
@@ -549,6 +693,8 @@
     if (els.today) {
       els.speak.addEventListener('click', speak);
       els.clear.addEventListener('click', clearTrack);
+      els.unstop.addEventListener('click', function () { if (sel && sel.type === 'stop') unStop(sel.id); });
+      els.addstop.addEventListener('click', addMissed);
       els.map.addEventListener('click', function (ev) {
         var t = ev.target.closest ? ev.target.closest('[data-stop], [data-park]') : null;
         if (!t) return;
@@ -571,6 +717,7 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') { if (dirty) save(true); return; }
       today();
+      catchUp();
       renderPill();
       queueRender();
     });
@@ -582,6 +729,9 @@
     init: init,
     setShift: setShift,
     feed: feed,
+    correct: correct,
+    catchUp: catchUp,
+    expected: function () { var d = today(); var p = RL.learnPace(d, Date.now()); return { pace: p.pace, expected: RL.expectedDone(d, Date.now(), p), weight: p.weight }; },
     render: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; render(); },
     refresh: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; queueRender(); },
     milesFor: function (date) {

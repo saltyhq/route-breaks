@@ -66,7 +66,11 @@
     histList: document.getElementById('hist-list'),
     loadBtn: document.getElementById('load-btn'),
     setBtn: document.getElementById('set-btn'),
-    doneAdjust: document.getElementById('done-adjust'),
+    doneStat: document.getElementById('done-stat'),
+    pill: document.getElementById('auto-pill'),
+    pad: document.getElementById('pad'),
+    padNum: document.getElementById('pad-num'),
+    padOf: document.getElementById('pad-of'),
     loadedAt: document.getElementById('loaded-at')
   };
 
@@ -299,7 +303,6 @@
       els.currentStop.value = state.currentStop == null ? '' : String(state.currentStop);
     }
     els.pace.hidden = true;
-    els.doneAdjust.textContent = String(done);
     renderTracking(plan);
     document.title = titleFor(parts, target);
   }
@@ -318,7 +321,13 @@
     if (els.loadedAt) {
       els.loadedAt.textContent = loaded ? 'Tracking since ' + BP.formatClock(new Date(state.loadedAt).getHours() * 60 + new Date(state.loadedAt).getMinutes()).text + ' · auto-stop is on' : startSet ? 'Tap Packages loaded on the main screen to start GPS tracking.' : '';
     }
-    if (globalThis.RouteMap) RouteMap.setShift({ startSet: startSet, loadedAt: loaded ? state.loadedAt : null });
+    if (globalThis.RouteMap) {
+      RouteMap.setShift({
+        startSet: startSet, loadedAt: loaded ? state.loadedAt : null,
+        done: state.currentStop == null ? 0 : state.currentStop,
+        packages: state.packages, totalStops: state.stops
+      });
+    }
   }
 
   function onLoaded() {
@@ -517,9 +526,104 @@
     if (next < 0) next = 0;
     if (next > plan.stops) next = plan.stops;
     state.currentStop = next;
+    if (next !== prev && globalThis.RouteMap) RouteMap.correct(prev, next);
+    buzz(8);
     persist();
     logToday();
     renderNow();
+  }
+
+  function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (err) { /* not on iPhone Safari */ } }
+
+  /* ---------- number pad: hold Done to type the real stop number ---------- */
+
+  var pad = { value: '', timer: 0 };
+
+  function padIdle() {
+    window.clearTimeout(pad.timer);
+    pad.timer = window.setTimeout(closePad, 8000);
+  }
+
+  function renderPad() {
+    var plan = getPlan();
+    els.padNum.textContent = pad.value || String(state.currentStop || 0);
+    els.padNum.classList.toggle('is-empty', !pad.value);
+    els.padOf.textContent = plan ? 'of ' + plan.stops : '';
+  }
+
+  function openPad() {
+    var plan = getPlan();
+    if (!plan || !els.pad.hidden) return;
+    pad.value = '';
+    pad.armed = false;
+    renderPad();
+    els.pad.hidden = false;
+    document.documentElement.classList.add('pad-open');
+    buzz(15);
+    padIdle();
+  }
+
+  function closePad() {
+    window.clearTimeout(pad.timer);
+    els.pad.hidden = true;
+    document.documentElement.classList.remove('pad-open');
+  }
+
+  function padKey(k) {
+    buzz(6);
+    padIdle();
+    if (k === 'del') pad.value = pad.value.slice(0, -1);
+    else if (k === 'ok') { commitPad(); return; }
+    else if (pad.value.length < 4) pad.value = (pad.value + k).replace(/^0+(?=\d)/, '');
+    renderPad();
+  }
+
+  function commitPad() {
+    var plan = getPlan();
+    if (!plan || pad.value === '') { closePad(); return; }
+    var n = Math.min(plan.stops, Number(pad.value));
+    var prev = state.currentStop == null ? 0 : state.currentStop;
+    state.currentStop = n;
+    if (n !== prev && globalThis.RouteMap) RouteMap.correct(prev, n);
+    persist();
+    logToday();
+    closePad();
+    renderNow();
+    buzz(20);
+  }
+
+  function bindPad() {
+    var press = null;
+    els.doneStat.addEventListener('pointerdown', function (ev) {
+      if (!getPlan()) return;
+      press = { x: ev.clientX, y: ev.clientY, t: window.setTimeout(function () { press = null; openPad(); }, 500) };
+    });
+    function cancel(ev) {
+      if (!press) return;
+      if (ev && ev.type === 'pointermove' && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 12) return;
+      window.clearTimeout(press.t);
+      press = null;
+    }
+    ['pointerup', 'pointercancel', 'pointerleave', 'pointermove'].forEach(function (n) { els.doneStat.addEventListener(n, cancel); });
+    els.doneStat.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+    /* the finger that long-pressed Done lifts over the pad: ignore that ghost click */
+    els.pad.addEventListener('pointerdown', function () { pad.armed = true; });
+    els.pad.addEventListener('click', function (ev) {
+      if (!pad.armed) return;
+      var b = ev.target.closest('[data-k]');
+      if (b) { padKey(b.getAttribute('data-k')); return; }
+      if (ev.target === els.pad) closePad();
+    });
+    document.getElementById('pad-cancel').addEventListener('click', closePad);
+    document.addEventListener('keydown', function (ev) {
+      if (els.pad.hidden) return;
+      if (/^\d$/.test(ev.key)) padKey(ev.key);
+      else if (ev.key === 'Backspace') padKey('del');
+      else if (ev.key === 'Enter') padKey('ok');
+      else if (ev.key === 'Escape') closePad();
+    });
+    /* a quiet "Check count?" on the status line opens the same pad */
+    els.pill.addEventListener('click', function () { if (els.pill.getAttribute('data-tone') === 'check') openPad(); });
   }
 
   function bindStepper(button, delta) {
@@ -536,9 +640,6 @@
       event.preventDefault();
       try { button.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
       nudge(delta);
-      startTimer = window.setTimeout(function () {
-        repeat = window.setInterval(function () { nudge(delta); }, 70);
-      }, 320);
     });
     button.addEventListener('pointerup', clearHold);
     button.addEventListener('pointercancel', clearHold);
@@ -985,6 +1086,7 @@
     });
     bindStepper(els.dec, -1);
     bindStepper(els.inc, 1);
+    bindPad();
     els.loadBtn.addEventListener('click', onLoaded);
     els.setBtn.addEventListener('click', function () { if (globalThis.RouteBook) RouteBook.open('set'); });
     if (globalThis.RouteBook) RouteBook.onChange(function (open) {

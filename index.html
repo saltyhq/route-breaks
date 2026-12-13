@@ -47,14 +47,18 @@
           <input id="left-stop" class="stat-num" readonly tabindex="-1" inputmode="none" autocomplete="off" aria-label="Stops left on the route" placeholder="0">
           <span id="left-sub" class="stat-sub"></span>
         </label>
-        <label class="stat">
+        <label class="stat" id="done-stat" title="Hold to type the stop number">
           <span class="stat-label">Done</span>
           <input id="current-stop" class="stat-num" readonly tabindex="-1" inputmode="none" autocomplete="off" aria-label="Stops completed" placeholder="0">
           <span id="done-sub" class="stat-sub"></span>
         </label>
       </div>
+      <div id="stepper" class="adj-main" role="group" aria-label="Correct stops done" hidden>
+        <button type="button" id="stop-dec" class="adj-btn" aria-label="One stop fewer">−</button>
+        <button type="button" id="stop-inc" class="adj-btn" aria-label="One stop more">+</button>
+      </div>
       <p id="pace" class="pace" hidden></p>
-      <p id="auto-pill" class="auto-pill" data-tone="idle" aria-live="polite">Set start time</p>
+      <p id="auto-pill" class="auto-pill" data-tone="idle" aria-live="polite" role="status">Set start time</p>
       <button type="button" id="load-btn" class="load-btn" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8 12 3.5 20 8v8.5L12 21l-8-4.5z"/><path d="M4 8l8 4.5L20 8"/><path d="M12 12v9"/></svg><span>Packages loaded</span></button>
       <button type="button" id="set-btn" class="load-btn ghost-load" hidden>Set up today's route</button>
     </section>
@@ -66,6 +70,21 @@
     </div>
     </div>
   </main>
+
+  <div id="pad" class="pad" role="dialog" aria-modal="true" aria-label="Set stops done" hidden>
+    <div class="pad-sheet">
+      <p class="pad-title">Stops done</p>
+      <output id="pad-num" class="pad-num">0</output>
+      <p id="pad-of" class="pad-of"></p>
+      <div id="pad-keys" class="pad-keys">
+        <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+        <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+        <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+        <button type="button" data-k="del" aria-label="Delete">⌫</button><button type="button" data-k="0">0</button><button type="button" data-k="ok" class="pad-ok">OK</button>
+      </div>
+      <button type="button" id="pad-cancel" class="pad-cancel">Cancel</button>
+    </div>
+  </div>
 
   <section id="book" class="book" aria-label="Logbook and Settings" aria-hidden="true">
     <header class="book-top">
@@ -83,7 +102,7 @@
         <div class="card-head"><h2 class="card-title">Today</h2><button type="button" id="route-speak" class="speak-btn"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg><span>Read aloud</span></button></div>
         <div id="today-kpis" class="kpis"></div>
         <div id="route-map" class="rt-map"></div>
-        <p id="route-detail" class="rt-detail" hidden></p>
+        <div id="route-detail" class="rt-detail" hidden><span id="route-detail-text"></span><button type="button" id="route-unstop" class="text-btn rt-unstop" hidden>Not a stop</button></div>
         <ul id="route-list" class="tl-list" hidden></ul>
         <p id="route-status" class="rt-status" aria-live="polite"></p>
         <div class="card-foot">
@@ -93,7 +112,7 @@
             <button type="button" class="blog-btn" data-type="30" aria-pressed="false">30m</button>
             <span id="break-log-status" class="blog-status" aria-live="polite"></span>
           </div>
-          <button type="button" id="route-clear" class="text-btn">Clear</button>
+          <span class="foot-acts"><button type="button" id="route-addstop" class="text-btn">Add missed stop</button><button type="button" id="route-clear" class="text-btn">Clear</button></span>
         </div>
       </section>
 
@@ -174,14 +193,6 @@
             <button type="button" data-v="30">30m</button>
             <button type="button" data-v="45">45m</button>
             <button type="button" data-v="60">60m</button>
-          </div>
-        </div>
-        <div id="stepper" class="seg-row adj-row" hidden>
-          <span class="seg-label">Stops done</span>
-          <div class="adj" role="group" aria-label="Correct stops done">
-            <button type="button" id="stop-dec" class="adj-btn" aria-label="One stop fewer">−</button>
-            <output id="done-adjust" class="adj-num">0</output>
-            <button type="button" id="stop-inc" class="adj-btn" aria-label="One stop more">+</button>
           </div>
         </div>
         <p id="loaded-at" class="loaded-at"></p>

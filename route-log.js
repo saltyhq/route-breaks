@@ -89,7 +89,11 @@
     }
     if (Array.isArray(raw.stops)) {
       raw.stops.forEach(function (s) {
-        if (s && num(s.arr) && num(s.dep) && num(s.lat) && num(s.lon)) d.stops.push({ n: d.stops.length + 1, arr: s.arr, dep: s.dep, dwell: Math.round((s.dep - s.arr) / 1000), lat: s.lat, lon: s.lon });
+        if (!s || !num(s.arr) || !num(s.dep) || !num(s.lat) || !num(s.lon)) return;
+        var st = { n: d.stops.length + 1, arr: s.arr, dep: s.dep, dwell: Math.round((s.dep - s.arr) / 1000), lat: s.lat, lon: s.lon };
+        if (s.est) st.est = 1;
+        if (s.man) st.man = 1;
+        d.stops.push(st);
       });
     }
     if (Array.isArray(raw.parks)) {
@@ -100,6 +104,13 @@
       });
     }
     if (raw.eng && typeof raw.eng === 'object') d.eng = raw.eng;
+    /* v20 additions (absent in v19 days; filled in lazily) */
+    if (Number.isInteger(raw.doneAtLoad) && raw.doneAtLoad >= 0) d.doneAtLoad = raw.doneAtLoad;
+    if (Array.isArray(raw.doneLog)) d.doneLog = raw.doneLog.filter(function (x) { return Array.isArray(x) && num(x[0]) && num(x[1]); }).slice(-600);
+    if (num(raw.mismatchSince)) d.mismatchSince = raw.mismatchSince;
+    if (Number.isInteger(raw.packages) && raw.packages >= 0) d.packages = raw.packages;
+    if (Number.isInteger(raw.totalStops) && raw.totalStops > 0) d.totalStops = raw.totalStops;
+    if (Number.isInteger(raw.done) && raw.done >= 0) d.done = raw.done;
     return d;
   }
 
@@ -303,7 +314,15 @@
     var stops = day.stops;
     var dwellSum = 0;
     var slow = 0;
-    stops.forEach(function (s) { dwellSum += s.dwell; if (s.dwell > C.SLOW_STOP_S) slow += 1; });
+    var timed = 0;
+    var est = 0;
+    stops.forEach(function (s) {
+      if (s.est) est += 1;
+      if (s.est || s.man) return;
+      timed += 1;
+      dwellSum += s.dwell;
+      if (s.dwell > C.SLOW_STOP_S) slow += 1;
+    });
     var parkSec = 0;
     var breaks = 0;
     var breakSec = 0;
@@ -327,7 +346,12 @@
     return {
       miles: Math.round(meters / METERS_PER_MILE * 10) / 10,
       stops: stops.length,
-      avgDwellSec: stops.length ? Math.round(dwellSum / stops.length) : null,
+      avgDwellSec: timed ? Math.round(dwellSum / timed) : null,
+      estStops: est,
+      rollingSec: num(day.loadedAt) && end != null ? Math.round(rollingSec(day, day.loadedAt, end)) : Math.round(Math.max(0, elapsed - parkSec)),
+      done: Number.isInteger(day.done) ? day.done : null,
+      packages: Number.isInteger(day.packages) ? day.packages : null,
+      totalStops: Number.isInteger(day.totalStops) ? day.totalStops : null,
       slowStops: slow,
       stoppedSec: Math.round(stopped),
       driveSec: Math.round(Math.max(0, elapsed - stopped)),
@@ -435,7 +459,7 @@
       date: day.date, v: 2, arch: 1,
       sum: summary(day),
       path: simplify(day.points, C.ARCHIVE_POINTS).map(function (p) { return [r5(p.lat), r5(p.lon)]; }),
-      stops: day.stops.map(function (s) { return [s.lat, s.lon, s.dwell, s.arr]; }),
+      stops: day.stops.map(function (s) { return [s.lat, s.lon, s.dwell, s.arr, s.est ? 1 : s.man ? 2 : 0]; }),
       parks: day.parks.map(function (p) { return { kind: p.kind, arr: p.arr, dep: p.dep, dwell: p.dwell, lat: p.lat, lon: p.lon, place: p.place }; })
     };
   }
@@ -445,7 +469,7 @@
     if (day.arch) {
       return {
         path: day.path.map(function (p) { return { lat: p[0], lon: p[1] }; }),
-        stops: day.stops.map(function (s, i) { return { n: i + 1, lat: s[0], lon: s[1], dwell: s[2], arr: s[3] }; }),
+        stops: day.stops.map(function (s, i) { return { n: i + 1, lat: s[0], lon: s[1], dwell: s[2], arr: s[3], est: s[4] === 1 ? 1 : 0, man: s[4] === 2 ? 1 : 0 }; }),
         parks: day.parks
       };
     }
@@ -467,6 +491,154 @@
       out[k] = d;
     });
     return out;
+  }
+
+
+  /* ---------- v20: rolling time, learned pace, expected stops, catch-up ---------- */
+
+  var PACE = { PRIOR: 25, MIN: 15, MAX: 40, FULL_TRUST_H: 2, LAG_MS: 30 * 60 * 1000, HINT_GAP: 5, HINT_MS: 15 * 60 * 1000 };
+
+  function overlap(a0, a1, b0, b1) { return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0)); }
+
+  /* Seconds of rolling delivery time between two moments: breaks, lunch and parked stops (6m+) don't count. */
+  function rollingSec(day, fromT, toT) {
+    if (!num(fromT) || !num(toT) || toT <= fromT) return 0;
+    var off = 0;
+    (day.parks || []).forEach(function (p) { off += overlap(fromT, toT, p.arr, p.dep); });
+    var live = day.eng && day.eng.stop;
+    if (live && toT - live.arr > C.DELIVERY_MAX_S * 1000) off += overlap(fromT, toT, live.arr, toT);
+    return Math.max(0, (toT - fromT - off) / 1000);
+  }
+
+  function baseDone(day) { return Number.isInteger(day.doneAtLoad) ? day.doneAtLoad : 0; }
+
+  /* Stops done at time t, from the log of every change (falls back to the count at Packages loaded). */
+  function doneAt(day, t) {
+    var v = baseDone(day);
+    (day.doneLog || []).forEach(function (x) { if (x[0] <= t) v = x[1]; });
+    return v;
+  }
+
+  function logDone(day, t, done) {
+    if (!Array.isArray(day.doneLog)) day.doneLog = [];
+    var last = day.doneLog[day.doneLog.length - 1];
+    if (last && last[1] === done) return;
+    if (last && t - last[0] < 1000) day.doneLog.pop();
+    day.doneLog.push([t, done]);
+    if (day.doneLog.length > 600) day.doneLog.splice(0, day.doneLog.length - 600);
+  }
+
+  function clampPace(p) { return Math.max(PACE.MIN, Math.min(PACE.MAX, p)); }
+
+  /*
+   * Learned pace (stops per rolling hour) from data older than LAG_MS, blended from the 25/hr prior
+   * toward what he actually did as rolling hours accumulate (full trust after 2 h).
+   */
+  function learnPace(day, now) {
+    if (!num(day.loadedAt)) return { pace: PACE.PRIOR, observed: null, weight: 0, cut: null };
+    var cut = Math.max(day.loadedAt, now - PACE.LAG_MS);
+    var hrs = rollingSec(day, day.loadedAt, cut) / 3600;
+    var stops = doneAt(day, cut) - baseDone(day);
+    if (hrs < 0.1) return { pace: PACE.PRIOR, observed: null, weight: 0, cut: cut };
+    var obs = stops / hrs;
+    var w = Math.min(1, hrs / PACE.FULL_TRUST_H);
+    return { pace: Math.round(clampPace(PACE.PRIOR * (1 - w) + clampPace(obs) * w) * 10) / 10, observed: Math.round(obs * 10) / 10, weight: Math.round(w * 100) / 100, cut: cut };
+  }
+
+  /* Where the clock says he should be: count at the lag point + rolling time since x pace. */
+  function expectedDone(day, now, paceInfo) {
+    var pi = paceInfo || learnPace(day, now);
+    if (!num(day.loadedAt)) return null;
+    var cut = pi.cut == null ? day.loadedAt : pi.cut;
+    return Math.round(doneAt(day, cut) + rollingSec(day, cut, now) / 3600 * pi.pace);
+  }
+
+  /* Quiet "Check count?" when done and expected disagree by more than 5 for 15+ minutes. */
+  function countCheck(since, done, expected, now) {
+    if (expected == null || Math.abs(done - expected) <= PACE.HINT_GAP) return { since: null, hint: false };
+    var s = num(since) ? since : now;
+    return { since: s, hint: now - s >= PACE.HINT_MS };
+  }
+
+  /*
+   * A manual correction (e.g. 155 -> 160) becomes the new anchor: the history is rescaled so the
+   * learned pace comes from the corrected count instead of fighting it.
+   */
+  function rescaleDoneLog(day, oldDone, newDone, now) {
+    var b = baseDone(day);
+    if (newDone < b) { day.doneAtLoad = newDone; b = newDone; }
+    var span = oldDone - b;
+    var target = newDone - b;
+    var total = num(day.loadedAt) ? rollingSec(day, day.loadedAt, now) : 0;
+    day.doneLog = (day.doneLog || []).map(function (x) {
+      var v;
+      if (span > 0) v = b + Math.round((x[1] - b) * target / span);
+      else v = b + Math.round(total > 0 ? target * rollingSec(day, day.loadedAt, x[0]) / total : 0);
+      return [x[0], Math.max(b, Math.min(newDone, v))];
+    });
+    logDone(day, now, newDone);
+    day.mismatchSince = null;
+  }
+
+  /*
+   * Stops he probably made while the app was in the background (iOS pauses web GPS).
+   * Conservative: nothing for a short gap or under 100 m moved, capped by distance and a hard max,
+   * then rounded down at 80 %. A slight undercount beats an overcount.
+   */
+  function estimateGap(o) {
+    var gapSec = Math.max(0, o.rollingGapSec != null ? o.rollingGapSec : o.gapSec || 0);
+    if ((o.gapSec || gapSec) < 60 || !num(o.movedM) || o.movedM < 100) return 0;
+    var byTime = Math.min(gapSec, 90 * 60) / 3600 * clampPace(o.pace || PACE.PRIOR);
+    var byDist = o.movedM / 120;
+    return Math.max(0, Math.min(30, Math.floor(Math.min(byTime, byDist) * 0.8)));
+  }
+
+  /* Adds n estimated stops spread along the straight line from a to b over [t0, t1]. */
+  function addEstimated(day, n, a, b, t0, t1) {
+    var out = [];
+    for (var i = 1; i <= n; i += 1) {
+      var f = i / (n + 1);
+      var t = Math.round(t0 + (t1 - t0) * f);
+      var s = { n: day.stops.length + 1, arr: t, dep: t, dwell: 0, lat: r5(a.lat + (b.lat - a.lat) * f), lon: r5(a.lon + (b.lon - a.lon) * f), est: 1 };
+      day.stops.push(s);
+      out.push(s);
+    }
+    day.stops.sort(function (x, y) { return x.arr - y.arr; });
+    day.stops.forEach(function (x, i2) { x.n = i2 + 1; });
+    return out;
+  }
+
+  /* "Not a stop": removes one stop record (and renumbers). Returns true when removed. */
+  function removeStop(day, n) {
+    var i = -1;
+    day.stops.forEach(function (s, k) { if (s.n === n) i = k; });
+    if (i < 0) return false;
+    day.stops.splice(i, 1);
+    day.stops.forEach(function (s, k) { s.n = k + 1; });
+    return true;
+  }
+
+  /* "Add missed stop": a manual stop at the latest known spot. */
+  function addManualStop(day, where, t) {
+    var s = { n: day.stops.length + 1, arr: t, dep: t, dwell: 0, lat: r5(where.lat), lon: r5(where.lon), man: 1 };
+    day.stops.push(s);
+    return s;
+  }
+
+  /* Rates over rolling delivery hours: stops / hr and packages / hr (packages pro-rated to stops done). */
+  function rates(o) {
+    var hrs = (o.rollingSec || 0) / 3600;
+    if (hrs < 0.25) return { rollingHours: Math.round(hrs * 10) / 10, stopsPerHour: null, pkgsPerHour: null };
+    var done = num(o.done) ? o.done : null;
+    var pk = null;
+    if (num(o.packages) && o.packages > 0 && done != null) {
+      pk = num(o.totalStops) && o.totalStops > 0 && done < o.totalStops ? o.packages * done / o.totalStops : o.packages;
+    }
+    return {
+      rollingHours: Math.round(hrs * 10) / 10,
+      stopsPerHour: done == null ? null : Math.round(done / hrs * 10) / 10,
+      pkgsPerHour: pk == null ? null : Math.round(pk / hrs * 10) / 10
+    };
   }
 
   /* ---------- map math (Web Mercator, 256px tiles) ---------- */
@@ -539,6 +711,19 @@
     tidyStore: tidyStore,
     worldPx: worldPx,
     fitView: fitView,
-    toScreen: toScreen
+    toScreen: toScreen,
+    PACE: PACE,
+    rollingSec: rollingSec,
+    doneAt: doneAt,
+    logDone: logDone,
+    learnPace: learnPace,
+    expectedDone: expectedDone,
+    countCheck: countCheck,
+    rescaleDoneLog: rescaleDoneLog,
+    estimateGap: estimateGap,
+    addEstimated: addEstimated,
+    removeStop: removeStop,
+    addManualStop: addManualStop,
+    rates: rates
   };
 });

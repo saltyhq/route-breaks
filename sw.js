@@ -1,5 +1,5 @@
 /* Bump CACHE when any cached file changes so installed phones pick up the new copy. */
-var CACHE = 'route-breaks-v19';
+var CACHE = 'route-breaks-v20';
 
 var ASSETS = [
   './index.html',

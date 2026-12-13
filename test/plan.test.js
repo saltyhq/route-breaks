@@ -464,7 +464,7 @@ assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v19/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v20/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -726,10 +726,144 @@ var RL = require('../route-log.js');
   assert.match(htmlV19, /id="book"/);
   assert.doesNotMatch(htmlV19, /auto-stop toggle|id="auto-toggle"|route-pk|route-note/i);
   var mainHtml = htmlV19.slice(htmlV19.indexOf('<main'), htmlV19.indexOf('</main>'));
-  assert.doesNotMatch(mainHtml, /id="stop-inc"|id="stop-dec"|id="radar-panel"|id="clear-day"|id="mileage"|id="break-log"/);
+  assert.doesNotMatch(mainHtml, /id="radar-panel"|id="clear-day"|id="mileage"|id="break-log"/);
+  assert.match(mainHtml, /id="stop-inc"/);
+  assert.match(mainHtml, /id="done-stat"/);
+  assert.doesNotMatch(htmlV19.slice(htmlV19.indexOf('id="tab-set"')), /id="stop-inc"|Stops done/);
   var setHtml = htmlV19.slice(htmlV19.indexOf('id="tab-set"'));
   assert.ok(setHtml.indexOf('id="clear-day"') < setHtml.indexOf('id="mileage"'));
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'route-map.js'), 'utf8') + fs.readFileSync(path.join(root, 'route-log.js'), 'utf8'), /fetch\(|XMLHttpRequest|sendBeacon/);
+})();
+
+
+/* ---------- v20: pace, expected stops, corrections, app-switch catch-up, rates, v19 upgrade ---------- */
+(function () {
+  var H = 3600000;
+  var L = new Date(2026, 11, 13, 8, 0, 0).getTime();
+  function dayWith(stopsPerHour, hours, opts) {
+    opts = opts || {};
+    var d = RL.emptyDay('2026-12-13');
+    d.loadedAt = L;
+    d.doneAtLoad = 0;
+    d.doneLog = [];
+    var n = Math.round(stopsPerHour * hours);
+    for (var i = 1; i <= n; i += 1) {
+      var t = L + i * H / stopsPerHour;
+      d.stops.push({ n: i, arr: t - 60000, dep: t, dwell: 60, lat: 41.55 + i * 0.001, lon: -73.05 });
+      RL.logDone(d, t, i);
+    }
+    if (opts.parks) d.parks = opts.parks;
+    return d;
+  }
+
+  /* rolling time excludes breaks, lunch and parked stops */
+  var d0 = RL.emptyDay('x');
+  d0.parks = [{ kind: 'break', arr: L + H, dep: L + H + 15 * 60000, dwell: 900, lat: 0, lon: 0 }, { kind: 'lunch', arr: L + 3 * H, dep: L + 3.5 * H, dwell: 1800, lat: 0, lon: 0 }];
+  assert.equal(RL.rollingSec(d0, L, L + 4 * H), 4 * 3600 - 900 - 1800);
+  assert.equal(RL.rollingSec(d0, L + 3 * H, L + 3.25 * H), 0);
+
+  /* pace: prior 25/hr at the start, blends toward the observed pace, clamped 15-40 */
+  var fresh = dayWith(30, 0.05);
+  assert.equal(RL.learnPace(fresh, L + 0.05 * H).pace, 25);
+  var p1 = RL.learnPace(dayWith(31, 1.5), L + 1.5 * H);   /* 1 h of data behind the 30 min lag: half trust */
+  assert.ok(p1.pace > 26 && p1.pace < 30, 'blend ' + p1.pace);
+  var p2 = RL.learnPace(dayWith(31, 4), L + 4 * H);
+  assert.ok(Math.abs(p2.pace - 31) < 0.6, 'trusted ' + p2.pace);
+  assert.equal(RL.learnPace(dayWith(60, 4), L + 4 * H).pace, 40);
+  var slow = dayWith(10, 4);
+  assert.equal(RL.learnPace(slow, L + 4 * H).pace, 15);
+
+  /* expected stops track the count when GPS keeps up */
+  var steady = dayWith(25, 4);
+  var e1 = RL.expectedDone(steady, L + 4 * H);
+  assert.ok(Math.abs(e1 - 100) <= 1, 'expected ' + e1);
+  assert.deepEqual(RL.countCheck(null, 100, e1, L + 4 * H), { since: null, hint: false });
+
+  /* GPS stops counting for 40 min: done lags expected -> quiet hint only after 15 min of disagreement */
+  var lag = dayWith(25, 3);
+  var now = L + 3 * H + 40 * 60000;
+  var exp = RL.expectedDone(lag, now);
+  assert.ok(exp - 75 > 5, 'gap ' + exp);
+  var c1 = RL.countCheck(null, 75, exp, now);
+  assert.equal(c1.hint, false);
+  var c2 = RL.countCheck(c1.since, 75, exp, now + 16 * 60000);
+  assert.equal(c2.hint, true);
+
+  /* manual sync 155 -> 160: the new anchor; pace re-learns from it and the hint clears */
+  var sync = dayWith(25, 6.2);
+  var t6 = L + 6.2 * H;
+  sync.mismatchSince = t6 - 20 * 60000;
+  RL.rescaleDoneLog(sync, 155, 160, t6);
+  assert.equal(RL.doneAt(sync, t6), 160);
+  assert.equal(sync.mismatchSince, null);
+  var ps = RL.learnPace(sync, t6);
+  assert.ok(ps.pace > 25.2, 'relearned ' + ps.pace);
+  assert.ok(Math.abs(RL.expectedDone(sync, t6, ps) - 160) <= 2);
+  /* correcting down works too and never goes negative */
+  var down = dayWith(25, 2);
+  RL.rescaleDoneLog(down, 50, 40, L + 2 * H);
+  assert.equal(RL.doneAt(down, L + 2 * H), 40);
+  down.doneLog.forEach(function (x) { assert.ok(x[1] >= 0 && x[1] <= 40); });
+
+  /* app-switch gap estimate: conservative */
+  assert.equal(RL.estimateGap({ gapSec: 45, movedM: 2000, pace: 25 }), 0);
+  assert.equal(RL.estimateGap({ gapSec: 600, movedM: 60, pace: 25 }), 0);
+  assert.equal(RL.estimateGap({ gapSec: 600, movedM: 1500, pace: 25 }), 3);       /* 10 min @25 = 4.2 -> 3 */
+  assert.equal(RL.estimateGap({ gapSec: 600, movedM: 300, pace: 25 }), 2);        /* capped by distance */
+  assert.equal(RL.estimateGap({ gapSec: 6 * 3600, movedM: 50000, pace: 40 }), 30);
+  assert.equal(RL.estimateGap({ gapSec: 1200, rollingGapSec: 0, movedM: 2000, pace: 25 }), 0); /* whole gap was a known break */
+  var g = dayWith(25, 1);
+  var before = g.stops.length;
+  var est = RL.addEstimated(g, 3, { lat: 41.6, lon: -73.0 }, { lat: 41.61, lon: -73.0 }, L + H, L + H + 600000);
+  assert.equal(est.length, 3);
+  assert.equal(g.stops.length, before + 3);
+  assert.ok(g.stops.every(function (s, i) { return s.n === i + 1; }));
+  var gs = RL.summary(g);
+  assert.equal(gs.estStops, 3);
+  assert.equal(gs.avgDwellSec, 60);   /* estimated stops don't skew the average dwell */
+
+  /* Not a stop / Add missed stop: one each, renumbered */
+  var e = dayWith(25, 1);
+  assert.equal(RL.removeStop(e, 3), true);
+  assert.equal(e.stops.length, 24);
+  assert.equal(e.stops[2].n, 3);
+  assert.equal(RL.removeStop(e, 99), false);
+  RL.addManualStop(e, { lat: 41.5, lon: -73 }, L + H + 1000);
+  assert.equal(e.stops.length, 25);
+  assert.equal(e.stops[24].man, 1);
+
+  /* rates over rolling hours, packages pro-rated to stops done */
+  assert.deepEqual(RL.rates({ rollingSec: 4 * 3600, done: 100, packages: 400, totalStops: 200 }), { rollingHours: 4, stopsPerHour: 25, pkgsPerHour: 50 });
+  assert.deepEqual(RL.rates({ rollingSec: 8 * 3600, done: 200, packages: 400, totalStops: 200 }), { rollingHours: 8, stopsPerHour: 25, pkgsPerHour: 50 });
+  assert.equal(RL.rates({ rollingSec: 600, done: 3 }).stopsPerHour, null);
+  var rs = RL.summary(dayWith(25, 2, { parks: [{ kind: 'lunch', arr: L + H, dep: L + 1.5 * H, dwell: 1800, lat: 41.6, lon: -73 }] }));
+  assert.equal(rs.rollingSec, 2 * 3600 - 1800);
+
+  /* v19 -> v20 upgrade: a stored v19 day keeps every stop, park, engine and loadedAt; new fields are optional */
+  var v19 = JSON.parse(JSON.stringify({ date: '2026-12-13', v: 2, loadedAt: L, points: [{ t: L, lat: 41.55, lon: -73.05 }],
+    stops: [{ n: 1, arr: L + 60000, dep: L + 120000, dwell: 60, lat: 41.55, lon: -73.05 }],
+    parks: [{ kind: 'break', arr: L + H, dep: L + H + 840000, dwell: 840, lat: 41.56, lon: -73.05, place: '' }],
+    eng: { phase: 'route', origin: { lat: 41.5, lon: -73, t: L }, cand: null, stop: null, last: null, lastT: L + H } }));
+  var up = RL.cleanDay(v19, '2026-12-13');
+  assert.equal(up.loadedAt, L);
+  assert.equal(up.stops.length, 1);
+  assert.equal(up.parks.length, 1);
+  assert.equal(up.eng.lastT, L + H);
+  assert.equal(up.doneAtLoad, undefined);
+  assert.equal(RL.doneAt(up, L + 2 * H), 0);
+  var keep = RL.cleanDay(JSON.parse(JSON.stringify(g)), '2026-12-13');
+  assert.equal(keep.stops.filter(function (s) { return s.est; }).length, 3);
+  assert.deepEqual(keep.doneLog, g.doneLog);
+  var arch = RL.archiveDay(keep);
+  assert.equal(RL.drawable(arch).stops.filter(function (s) { return s.est; }).length, 3);
+  var oldArch = { date: '2026-12-10', v: 2, arch: 1, sum: { miles: 20, stops: 90, hours: 6 }, path: [[41.5, -73]], stops: [[41.5, -73, 60, L]], parks: [] };
+  assert.equal(RL.drawable(oldArch).stops[0].est, 0);   /* v19 archives still draw */
+
+  /* the html carries the number pad and the Logbook corrections */
+  var h20 = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(h20, /id="pad"/);
+  assert.match(h20, /id="route-unstop"[^>]*>Not a stop/);
+  assert.match(h20, /id="route-addstop"[^>]*>Add missed stop/);
 })();
 
 console.log('all tests passed');
