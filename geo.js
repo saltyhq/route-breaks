@@ -317,12 +317,56 @@
     return tiles;
   }
 
-  /* IEM NEXRAD: current plus five-minute steps back to 30 minutes ago. */
-  var RADAR_LAYERS = ['m30m', 'm25m', 'm20m', 'm15m', 'm10m', 'm05m', ''];
 
-  function radarUrl(layer, z, x, y) {
-    var name = 'nexrad-n0q-900913' + (layer ? '-' + layer : '');
-    return 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/' + name + '/' + z + '/' + x + '/' + y + '.png';
+  /* ---------- RainViewer (clean, clutter-filtered radar) + Windy embed ---------- */
+
+  var RV_MAX_ZOOM = 7; /* RainViewer returns a "Zoom Level Not Supported" image above zoom 7. */
+
+  /* Latest past frames (about the last 50 min, 10-min steps) plus any nowcast frames. */
+  function rainviewerFrames(json, maxPast) {
+    var out = [];
+    if (!json || !json.host || !json.radar) return out;
+    var host = String(json.host).replace(/\/$/, '');
+    var past = Array.isArray(json.radar.past) ? json.radar.past : [];
+    var nowcast = Array.isArray(json.radar.nowcast) ? json.radar.nowcast : [];
+    past.slice(-(maxPast || 6)).forEach(function (f) {
+      if (f && f.path && typeof f.time === 'number') out.push({ time: f.time, host: host, path: f.path, nowcast: false });
+    });
+    nowcast.slice(0, 3).forEach(function (f) {
+      if (f && f.path && typeof f.time === 'number') out.push({ time: f.time, host: host, path: f.path, nowcast: true });
+    });
+    return out;
+  }
+
+  /* Color scheme 2 (Universal Blue), smooth = 1, snow = 1. z must be <= RV_MAX_ZOOM. */
+  function rainviewerUrl(frame, z, x, y) {
+    return frame.host + frame.path + '/256/' + z + '/' + x + '/' + y + '/2/1_1.png';
+  }
+
+  /* '−30m', '−10m', 'Now', '+10m' relative to now. */
+  function frameStamp(frameSec, nowSec) {
+    var diff = Math.round((frameSec - nowSec) / 60);
+    if (Math.abs(diff) < 5) return 'Now';
+    var rounded = Math.round(diff / 5) * 5;
+    return (rounded < 0 ? '−' : '+') + Math.abs(rounded) + 'm';
+  }
+
+  /*
+   * Radar tiles for a w x h view at viewZoom. When viewZoom is above the radar's max zoom,
+   * fetch tiles at maxZoom and draw them enlarged by 2^(viewZoom-maxZoom).
+   */
+  function radarTileGrid(lat, lon, viewZoom, w, h, maxZoom) {
+    var z = Math.min(viewZoom, maxZoom || RV_MAX_ZOOM);
+    var scale = Math.pow(2, viewZoom - z);
+    return tileGrid(lat, lon, z, w / scale, h / scale).map(function (t) {
+      return { z: z, x: t.x, y: t.y, left: t.left * scale, top: t.top * scale, size: 256 * scale };
+    });
+  }
+
+  function windyEmbedUrl(lat, lon, zoom) {
+    return 'https://embed.windy.com/embed.html?type=map&location=coordinates&metricRain=in&metricTemp=f&metricWind=mph' +
+      '&zoom=' + (zoom || 8) + '&overlay=radar&product=radar&level=surface' +
+      '&lat=' + Number(lat).toFixed(4) + '&lon=' + Number(lon).toFixed(4) + '&marker=true';
   }
 
   /* Esri Canvas gray maps: free, no key, light and dark. (CARTO now needs an API key.) */
@@ -380,7 +424,6 @@
   return {
     HEAVY_MMH: HEAVY_MMH,
     FALLBACK_SUN: FALLBACK_SUN,
-    RADAR_LAYERS: RADAR_LAYERS,
     distanceMiles: distanceMiles,
     formatMiles: formatMiles,
     driveMinutes: driveMinutes,
@@ -399,7 +442,12 @@
     slotsFromOpenMeteo: slotsFromOpenMeteo,
     worldPixel: worldPixel,
     tileGrid: tileGrid,
-    radarUrl: radarUrl,
+    RV_MAX_ZOOM: RV_MAX_ZOOM,
+    rainviewerFrames: rainviewerFrames,
+    rainviewerUrl: rainviewerUrl,
+    frameStamp: frameStamp,
+    radarTileGrid: radarTileGrid,
+    windyEmbedUrl: windyEmbedUrl,
     baseUrl: baseUrl,
     labelsUrl: labelsUrl,
     sunTimes: sunTimes,

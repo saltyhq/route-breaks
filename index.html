@@ -84,6 +84,14 @@
         <span class="me" aria-hidden="true"></span>
         <span id="map-stamp" class="stamp"></span>
         <button type="button" id="map-note" class="map-note" hidden>Finding you…</button>
+        <iframe id="windy" class="windy" title="Windy live radar" hidden loading="lazy" referrerpolicy="no-referrer-when-downgrade" allow="fullscreen"></iframe>
+        <p id="radar-msg" class="radar-msg" hidden></p>
+      </div>
+      <div class="radar-bar">
+        <div id="radar-mode" class="radar-mode" role="group" aria-label="Radar source">
+          <button type="button" data-mode="rainviewer" aria-pressed="true">RainViewer</button>
+          <button type="button" data-mode="windy" aria-pressed="false">Windy</button>
+        </div>
       </div>
       <div id="rain" class="rain">
         <div class="rc rl-none"><b>Now</b><span>—</span></div>

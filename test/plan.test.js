@@ -275,8 +275,6 @@ var grid = g.tileGrid(41.5582, -73.0515, 8, 412, 150);
 assert.ok(grid.length >= 2 && grid.length <= 6, String(grid.length));
 assert.ok(grid.every(function (t) { return t.x >= 0 && t.x < 256 && t.y >= 0 && t.y < 256; }));
 assert.ok(grid.some(function (t) { return t.left <= 206 && t.left + 256 > 206 && t.top <= 75 && t.top + 256 > 75; }));
-assert.match(g.radarUrl('m10m', 8, 75, 95), /nexrad-n0q-900913-m10m\/8\/75\/95\.png$/);
-assert.match(g.radarUrl('', 8, 75, 95), /nexrad-n0q-900913\/8\/75\/95\.png$/);
 assert.match(g.baseUrl('night', 8, 75, 95), /World_Dark_Gray_Base\/MapServer\/tile\/8\/95\/75$/);
 assert.match(g.labelsUrl('night', 8, 75, 95), /World_Dark_Gray_Reference/);
 assert.match(g.baseUrl('day', 8, 75, 95), /World_Light_Gray_Base\/MapServer\/tile\/8\/95\/75$/);
@@ -386,5 +384,30 @@ assert.equal(groupedMenu.deli.filter(function (p) { return p.name === 'DaDa Deli
 assert.equal(g.menuLink({ name: 'Menu Deli', menuUrl: 'https://menudeli.com/menu', city: 'Waterbury' }), 'https://menudeli.com/menu');
 assert.equal(g.menuLink({ name: 'DaDa Deli', menuUrl: '', city: 'Waterbury' }), 'https://www.google.com/search?q=DaDa%20Deli%20Waterbury%20menu');
 assert.equal(g.menuLink({ name: 'Plain Pizza' }), 'https://www.google.com/search?q=Plain%20Pizza%20menu');
+
+
+/* --- RainViewer + Windy radar --- */
+var rvJson = { host: 'https://tilecache.rainviewer.com', radar: { past: [0,1,2,3,4,5,6,7].map(function (i) { return { time: 1000000 + i * 600, path: '/v2/radar/p' + i }; }), nowcast: [{ time: 1000000 + 8 * 600, path: '/v2/radar/n0' }] } };
+var rvFrames = g.rainviewerFrames(rvJson, 6);
+assert.equal(rvFrames.length, 7);
+assert.equal(rvFrames[0].path, '/v2/radar/p2');
+assert.equal(rvFrames[6].nowcast, true);
+assert.equal(g.rainviewerUrl(rvFrames[0], 7, 37, 47), 'https://tilecache.rainviewer.com/v2/radar/p2/256/7/37/47/2/1_1.png');
+assert.deepEqual(g.rainviewerFrames(null), []);
+assert.deepEqual(g.rainviewerFrames({ host: 'x', radar: { past: [] } }), []);
+assert.equal(g.frameStamp(50000 - 1800, 50000), '−30m');
+assert.equal(g.frameStamp(50000 - 620, 50000), '−10m');
+assert.equal(g.frameStamp(50000 - 60, 50000), 'Now');
+assert.equal(g.frameStamp(50000 + 600, 50000), '+10m');
+var rvLow = g.radarTileGrid(41.5582, -73.0515, 6, 412, 160);
+assert.ok(rvLow.every(function (t) { return t.z === 6 && t.size === 256; }));
+var rvHigh = g.radarTileGrid(41.5582, -73.0515, 10, 412, 160);
+assert.ok(rvHigh.length >= 1 && rvHigh.every(function (t) { return t.z === g.RV_MAX_ZOOM && t.z <= 7 && t.size === 256 * 8; }), JSON.stringify(rvHigh));
+assert.ok(rvHigh.some(function (t) { return t.left <= 206 && t.left + t.size > 206 && t.top <= 80 && t.top + t.size > 80; }));
+assert.equal(g.windyEmbedUrl(41.5582, -73.0515), 'https://embed.windy.com/embed.html?type=map&location=coordinates&metricRain=in&metricTemp=f&metricWind=mph&zoom=8&overlay=radar&product=radar&level=surface&lat=41.5582&lon=-73.0515&marker=true');
+['geo.js', 'extras.js'].forEach(function (f) {
+  assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /mesonet|nexrad|iastate/i);
+});
+assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="radar-mode"/);
 
 console.log('all tests passed');

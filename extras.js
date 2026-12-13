@@ -305,6 +305,53 @@
     }
   }
 
+
+  /* ---------- radar source switch: RainViewer (default) or Windy ---------- */
+
+  var MODE_KEY = 'route-breaks.radarMode';
+  var RV_INDEX = 'https://api.rainviewer.com/public/weather-maps.json';
+
+  function readMode() {
+    try { return localStorage.getItem(MODE_KEY) === 'windy' ? 'windy' : 'rainviewer'; } catch (err) { return 'rainviewer'; }
+  }
+
+  function applyMode() {
+    var windy = radar.mode === 'windy';
+    radarEls.map.classList.toggle('is-windy', windy);
+    radarEls.windy.hidden = !windy;
+    radarEls.stage.hidden = windy;
+    radarEls.stamp.hidden = windy;
+    radarEls.zoom.hidden = windy;
+    radarEls.me.hidden = windy;
+    radarEls.modes.forEach(function (b) {
+      var on = b.getAttribute('data-mode') === radar.mode;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (radarEls.msg) radarEls.msg.hidden = !radar.msg || windy;
+    if (!windy) {
+      radarEls.windy.removeAttribute('src');
+      radar.windyFor = null;
+    }
+  }
+
+  function updateWindy(p) {
+    if (radar.mode !== 'windy' || !p) return;
+    if (radar.windyFor && G.distanceMiles(radar.windyFor.lat, radar.windyFor.lon, p.lat, p.lon) <= 2 && radarEls.windy.getAttribute('src')) return;
+    radarEls.windy.src = G.windyEmbedUrl(p.lat, p.lon, 8);
+    radar.windyFor = { lat: p.lat, lon: p.lon };
+  }
+
+  function setMode(mode) {
+    mode = mode === 'windy' ? 'windy' : 'rainviewer';
+    if (mode === radar.mode) return;
+    radar.mode = mode;
+    try { localStorage.setItem(MODE_KEY, mode); } catch (err) { /* private mode */ }
+    applyMode();
+    if (mode === 'rainviewer') radar.builtAt = 0;
+    refreshRadar(mode === 'rainviewer');
+  }
+
   /* ---------- radar ---------- */
 
   var radar = {
@@ -318,10 +365,13 @@
     builtAt: 0,
     building: false,
     lastAlertKey: null,
-    dismissed: null
+    dismissed: null,
+    stamps: [],
+    mode: 'rainviewer',
+    windyFor: null,
+    msg: ''
   };
   var radarEls = {};
-  var STAMPS = ['−30m', '−25m', '−20m', '−15m', '−10m', '−5m', 'Now'];
 
   function frameLayer(tiles, urlFor) {
     var layer = document.createElement('div');
@@ -335,6 +385,10 @@
       img.draggable = false;
       img.style.left = Math.round(t.left) + 'px';
       img.style.top = Math.round(t.top) + 'px';
+      if (t.size && t.size !== 256) {
+        img.style.width = Math.ceil(t.size) + 'px';
+        img.style.height = Math.ceil(t.size) + 'px';
+      }
       waits.push(new Promise(function (resolve) {
         img.onload = resolve;
         img.onerror = resolve;
@@ -353,36 +407,59 @@
     radar.building = true;
     var z = radar.zoom;
     var tiles = G.tileGrid(p.lat, p.lon, z, w, h);
+    var rvTiles = G.radarTileGrid(p.lat, p.lon, z, w, h, G.RV_MAX_ZOOM);
     var base = frameLayer(tiles, function (t) { return G.baseUrl(theme, z, t.x, t.y); });
     base.el.classList.add('is-base');
     var labels = frameLayer(tiles, function (t) { return G.labelsUrl(theme, z, t.x, t.y); });
     labels.el.classList.add('is-labels');
-    var frames = G.RADAR_LAYERS.map(function (layer) {
-      var f = frameLayer(tiles, function (t) { return G.radarUrl(layer, z, t.x, t.y); });
-      f.el.classList.add('is-frame');
-      return f;
-    });
-    var all = [base.ready, labels.ready].concat(frames.map(function (f) { return f.ready; }));
-    var timeout = new Promise(function (resolve) { window.setTimeout(resolve, 6000); });
-    return Promise.race([Promise.all(all), timeout]).then(function () {
+    var stamps = [];
+    var frames = [];
+    var rvFailed = false;
+    var rv = fetchJson(RV_INDEX, 9000).then(function (json) {
+      var list = G.rainviewerFrames(json, 6);
+      if (!list.length) throw new Error('no frames');
+      var nowSec = Date.now() / 1000;
+      frames = list.map(function (fr) {
+        var f = frameLayer(rvTiles, function (t) { return G.rainviewerUrl(fr, t.z, t.x, t.y); });
+        f.el.classList.add('is-frame');
+        stamps.push(G.frameStamp(fr.time, nowSec));
+        return f;
+      });
+    }, function () { rvFailed = true; });
+    var timeout = new Promise(function (resolve) { window.setTimeout(resolve, 8000); });
+    return rv.then(function () {
+      var all = [base.ready, labels.ready].concat(frames.map(function (f) { return f.ready; }));
+      return Promise.race([Promise.all(all), timeout]);
+    }).then(function () {
       radarEls.stage.style.transform = '';
       radarEls.stage.replaceChildren(base.el);
       frames.forEach(function (f) { radarEls.stage.appendChild(f.el); });
       radarEls.stage.appendChild(labels.el);
       radar.frames = frames.map(function (f) { return f.el; });
+      radar.stamps = stamps;
       radar.builtFor = { lat: p.lat, lon: p.lon };
       radar.builtTheme = theme;
       radar.builtZoom = z;
       radar.builtAt = Date.now();
-      radar.index = radar.frames.length - 1;
+      /* Start on the latest observed frame ("Now"), not a nowcast frame. */
+      var nowIdx = stamps.lastIndexOf('Now');
+      radar.index = nowIdx >= 0 ? nowIdx : Math.max(0, radar.frames.length - 1);
       showFrame(radar.index);
       armLoop();
+      setRadarMsg(rvFailed ? 'RainViewer unavailable · try Windy' : '');
     }).then(function () { radar.building = false; }, function () { radar.building = false; });
+  }
+
+  function setRadarMsg(text) {
+    radar.msg = text || '';
+    if (!radarEls.msg) return;
+    radarEls.msg.textContent = radar.msg;
+    radarEls.msg.hidden = !radar.msg || radar.mode === 'windy';
   }
 
   function showFrame(i) {
     radar.frames.forEach(function (f, n) { f.classList.toggle('is-on', n === i); });
-    radarEls.stamp.textContent = STAMPS[i] || '';
+    radarEls.stamp.textContent = (radar.stamps && radar.stamps[i]) || '';
   }
 
   function armLoop() {
@@ -519,7 +596,8 @@
       var theme = hooks.theme();
       var stale = Date.now() - radar.builtAt > 5 * 60 * 1000;
       var jobs = [refreshWeather(p)];
-      if (force || stale || movedFar(p) || radar.builtTheme !== theme || radar.builtZoom !== radar.zoom) jobs.push(buildRadar(p, theme));
+      if (radar.mode === 'windy') updateWindy(p);
+      else if (force || stale || movedFar(p) || radar.builtTheme !== theme || radar.builtZoom !== radar.zoom) jobs.push(buildRadar(p, theme));
       return Promise.all(jobs);
     });
   }
@@ -529,6 +607,14 @@
     radarEls.stage = $('map-stage');
     radarEls.stamp = $('map-stamp');
     radarEls.note = $('map-note');
+    radarEls.me = radarEls.map.querySelector('.me');
+    radarEls.msg = $('radar-msg');
+    radarEls.windy = $('windy');
+    radarEls.modes = Array.prototype.slice.call(document.querySelectorAll('#radar-mode button'));
+    radar.mode = readMode();
+    radarEls.modes.forEach(function (b) {
+      b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
+    });
     radarEls.cells = Array.prototype.slice.call(document.querySelectorAll('#rain .rc'));
     radarEls.note.addEventListener('click', function () { refreshRadar(true); });
     $('alert').addEventListener('click', function () {
@@ -554,6 +640,7 @@
 
     var zBox = document.createElement('div');
     zBox.className = 'map-zoom';
+    radarEls.zoom = zBox;
     var zOut = document.createElement('button');
     zOut.type = 'button';
     zOut.setAttribute('aria-label', 'Zoom out');
@@ -567,6 +654,7 @@
     zBox.appendChild(zOut);
     zBox.appendChild(zIn);
     radarEls.map.appendChild(zBox);
+    applyMode();
 
     var pinchDist0 = 0;
     var pinchScale = 1;
