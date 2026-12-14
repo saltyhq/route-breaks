@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v29/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v30/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -1049,6 +1049,51 @@ var RL = require('../route-log.js');
   var pe = st.purgeEmpty(h, { '2026-12-11': 0, '2026-12-12': 40 }, '2026-12-14');
   assert.deepEqual(pe.list.map(function (e) { return e.date; }), ['2026-12-10', '2026-12-12', '2026-12-14', '2026-12-15']);
   assert.deepEqual(pe.purged.map(function (e) { return e.date; }), ['2026-12-11', '2026-12-13']);
+})();
+
+
+/* ---------- v30: switched-off 15-minute breaks ---------- */
+(function () {
+  var BP = require('../break-plan.js');
+  var base = { stops: 192, startMinutes: 450, shiftHours: 12, firstStopOffsetMinutes: 45 };
+  var all = BP.buildPlan(base);
+  assert.deepEqual(all.breaks.map(function (b) { return b.off; }), [false, false, false], 'no setting: all on');
+  var o1 = BP.buildPlan(Object.assign({ breakOff: [true, false] }, base));
+  assert.deepEqual(o1.breaks.map(function (b) { return b.off; }), [true, false, false]);
+  assert.deepEqual(o1.breaks.map(function (b) { return b.atMinutes; }), all.breaks.map(function (b) { return b.atMinutes; }), 'switching off does not move times');
+  var lunchOnly = BP.buildPlan(Object.assign({ breakOff: [true, true] }, base));
+  assert.equal(lunchOnly.breaks[2].off, false, 'lunch can never be off');
+  /* countdown skips a switched-off break */
+  var t = BP.nextTarget(o1, 9 * 60);
+  assert.equal(t.event.index, 2, 'next target after 9:00 is Break 2 when Break 1 is off');
+  assert.equal(BP.nextTarget(all, 9 * 60).event.index, 1);
+  assert.equal(BP.nextTarget(lunchOnly, 9 * 60).event.index, 3);
+  assert.equal(BP.nextTarget(lunchOnly, 16 * 60).event.kind, 'end');
+  assert.equal(BP.preBreakWindow(o1, all.breaks[0].atMinutes - 10), null, 'no nearby window for a switched-off break');
+  assert.ok(BP.buildIcs(o1, { when: new Date(2026, 11, 14) }).indexOf('Break 1') < 0, 'calendar alerts skip it');
+  assert.ok(BP.buildIcs(all, { when: new Date(2026, 11, 14) }).indexOf('Break 1') >= 0);
+  /* ranges: a switched-off neighbour no longer blocks */
+  assert.equal(BP.breakRange([630, 765, 900], 2, 450, 1170, [false, true]).min, 660);
+  assert.equal(BP.breakRange([630, 765, 900], 2, 450, 1170).min, 795);
+  assert.equal(BP.breakRange([630, 765, 900], 0, 450, 1170, [false, true]).max, 870);
+  var c = BP.clampBreakTimes([630, 765, 900], 450, 1170, [true, false]);
+  assert.deepEqual(c.slice(1), [765, 900]);
+  /* optimizer ignores a switched-off break: it stays where it is */
+  var slots = [];
+  for (var m = 0; m < 1440; m += 15) slots.push({ from: m, to: m + 15, mm: (m >= 660 && m < 720) || (m >= 840 && m < 900) ? 1.2 : 0, prob: (m >= 660 && m < 720) || (m >= 840 && m < 900) ? 80 : 5 });
+  var full = BP.optimizeBreaks(all, slots);
+  var off = BP.optimizeBreaks(o1, slots);
+  assert.deepEqual(full.times, [660, 765, 870]);
+  assert.ok(off && off.times[0] === all.breaks[0].atMinutes, 'switched-off Break 1 is not moved');
+  var off2 = BP.optimizeBreaks(BP.buildPlan(Object.assign({ breakOff: [false, true] }, base)), slots);
+  assert.ok(off2 && off2.times[1] === all.breaks[1].atMinutes && off2.times[0] === 660, 'switched-off Break 2 is not moved');
+  var offB = BP.optimizeBreaks(lunchOnly, slots);
+  assert.ok(offB && offB.times[0] === 630 && offB.times[1] === 765, 'both off: only lunch moves');
+  assert.ok(full && full.times.length === 3);
+  /* "rain now" never names a switched-off break */
+  var nAll = BP.breakNow(all, slots, all.breaks[0].atMinutes - 5 > 0 ? 655 : 655, { taken: [false, false, false] });
+  var nOff = BP.breakNow(o1, slots, 655, { taken: [false, false, false] });
+  if (nOff) assert.notEqual(nOff.index, 1);
 })();
 
 require('./dry.test.js');

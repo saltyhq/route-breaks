@@ -128,12 +128,13 @@
       times = clampBreakTimes(times.map(function (d, i) {
         var v = input.breakTimes[i];
         return typeof v === 'number' && isFinite(v) ? v : d;
-      }), startMinutes, endMinutes);
+      }), startMinutes, endMinutes, input.breakOff);
       lunchMinutes = times[2];
       span = lunchMinutes - firstStopMinutes;
       segmentMinutes = span / 3;
     }
     var prevStop = 0;
+    var off = Array.isArray(input.breakOff) ? input.breakOff : [];
     var breaks = [1, 2, 3].map(function (i) {
       var at = times[i - 1];
       var share = Math.max(0, at - firstStopMinutes) / deliveryWindow;
@@ -142,6 +143,7 @@
       return {
         index: i,
         kindMin: i === 3 ? 30 : 15,
+        off: i < 3 && off[i - 1] === true,
         atMinutes: Math.round(at),
         afterStop: afterStop,
         stopsLeft: stops - afterStop,
@@ -180,22 +182,34 @@
   }
 
   /* Allowed range for one break (index 0..2) given the other two: they never cross and stay 30 min apart. */
-  function breakRange(times, i, startMinutes, endMinutes) {
+  /* v30: off = [break1Off, break2Off]. A switched-off 15 is not a neighbour, so it no longer blocks the others. */
+  function breakRange(times, i, startMinutes, endMinutes, off) {
+    var o = off || [];
     var lw = { min: startMinutes + 120, max: endMinutes - 120 };
     var lo = startMinutes + FIRST_BREAK_AFTER;
-    if (i === 0) return { min: lo, max: times[1] - MIN_GAP };
-    if (i === 1) return { min: times[0] + MIN_GAP, max: times[2] - MIN_GAP };
-    return { min: Math.max(times[1] + MIN_GAP, lw.min), max: lw.max };
+    if (i === 0) return { min: lo, max: (o[1] ? times[2] : times[1]) - MIN_GAP };
+    if (i === 1) return { min: o[0] ? lo : times[0] + MIN_GAP, max: times[2] - MIN_GAP };
+    var prev = !o[1] ? times[1] : (!o[0] ? times[0] : null);
+    return { min: Math.max(prev == null ? -Infinity : prev + MIN_GAP, lw.min), max: lw.max };
   }
 
   /* Holds all three times inside the rules: lunch in its legal window, breaks in order and 30 min apart. */
-  function clampBreakTimes(times, startMinutes, endMinutes) {
+  function clampBreakTimes(times, startMinutes, endMinutes, off) {
+    var o = off || [];
     var lw = { min: startMinutes + 120, max: endMinutes - 120 };
     var lo = startMinutes + FIRST_BREAK_AFTER;
     var c = Math.min(lw.max, Math.max(lw.min, times[2]));
     var b2 = Math.min(c - MIN_GAP, Math.max(lo + MIN_GAP, times[1]));
     var b1 = Math.min(b2 - MIN_GAP, Math.max(lo, times[0]));
-    return [b1, b2, c];
+    if (!o[0] && !o[1]) return [b1, b2, c];
+    /* v30: a switched-off 15 keeps its place but never pushes an enabled break around */
+    if (o[0] && o[1]) return [times[0], times[1], c];
+    if (o[1]) {
+      b1 = Math.min(c - MIN_GAP, Math.max(lo, times[0]));
+      return [b1, times[1], c];
+    }
+    b2 = Math.min(c - MIN_GAP, Math.max(lo + MIN_GAP, times[1]));
+    return [times[0], b2, c];
   }
 
   /* The custom times to build today's plan with: [m1, m2, m3] with null where the default stands. */
@@ -314,21 +328,23 @@
     var lw = lunchWindow(start, plan.shiftHours);
     var planned = plan.breaks.map(function (b) { return b.atMinutes; });
     var lens = plan.breaks.map(function (b) { return b.kindMin; });
+    var on = plan.breaks.map(function (b) { return !b.off; });
     var lo1 = start + FIRST_BREAK_AFTER;
     var cands = [0, 1, 2].map(function (i) {
       var list = [];
-      var from = typeof fixed[i] === 'number' ? fixed[i] : Math.ceil((planned[i] - reach) / 5) * 5;
-      var to = typeof fixed[i] === 'number' ? fixed[i] : planned[i] + reach;
+      var lock = typeof fixed[i] === 'number' ? fixed[i] : (!on[i] ? planned[i] : null);
+      var from = lock != null ? lock : Math.ceil((planned[i] - reach) / 5) * 5;
+      var to = lock != null ? lock : planned[i] + reach;
       for (var t = from; t <= to; t += 5) {
         if (typeof o.notBefore === 'number' && t < o.notBefore && typeof fixed[i] !== 'number') continue;
         if (i === 2 && (t < lw.min || t > lw.max)) continue;
         if (i < 2 && t < lo1) continue;
-        var w = wetIn(slots, t, lens[i]);
+        var w = on[i] ? wetIn(slots, t, lens[i]) : { score: 0, minutes: 0 };
         list.push({ t: t, score: w.score, min: w.minutes });
       }
       return list;
     });
-    var plannedWet = [0, 1, 2].map(function (i) { return wetIn(slots, planned[i], lens[i]); });
+    var plannedWet = [0, 1, 2].map(function (i) { return on[i] ? wetIn(slots, planned[i], lens[i]) : { score: 0, minutes: 0 }; });
     var plannedScore = plannedWet[0].score + plannedWet[1].score + plannedWet[2].score;
     var plannedMin = plannedWet[0].minutes + plannedWet[1].minutes + plannedWet[2].minutes;
     var total = wetIn(slots, plan.firstStopMinutes, plan.endMinutes - plan.firstStopMinutes).minutes;
@@ -336,9 +352,9 @@
     var best = null;
     cands[0].forEach(function (a) {
       cands[1].forEach(function (b) {
-        if (b.t < a.t + MIN_GAP) return;
+        if (on[0] && on[1] && b.t < a.t + MIN_GAP) return;
         cands[2].forEach(function (c) {
-          if (c.t < b.t + MIN_GAP) return;
+          if (on[1] ? (c.t < b.t + MIN_GAP) : (on[0] && c.t < a.t + MIN_GAP)) return;
           var score = a.score + b.score + c.score;
           var min = a.min + b.min + c.min;
           var shift = Math.abs(a.t - planned[0]) + Math.abs(b.t - planned[1]) + Math.abs(c.t - planned[2]);
@@ -366,7 +382,7 @@
     var taken = c.taken || [];
     var reach = c.reach || REACH_SET;
     var i = -1;
-    [0, 1, 2].forEach(function (k) { if (i < 0 && !taken[k]) i = k; });
+    [0, 1, 2].forEach(function (k) { if (i < 0 && !taken[k] && !plan.breaks[k].off) i = k; });
     if (i < 0) return null;
     var b = plan.breaks[i];
     var len = b.kindMin;
@@ -375,7 +391,8 @@
     if (i === 2 && (nowMinutes < lw.min || nowMinutes > lw.max)) return null;
     if (i < 2 && nowMinutes < plan.startMinutes + FIRST_BREAK_AFTER) return null;
     if (typeof c.lastStart === 'number' && nowMinutes < c.lastStart + MIN_GAP) return null;
-    if (i < 2 && plan.breaks[i + 1].atMinutes < nowMinutes + MIN_GAP) return null;
+    var nx = i + 1 < 3 && plan.breaks[i + 1].off ? i + 2 : i + 1;
+    if (nx < 3 && plan.breaks[nx] && plan.breaks[nx].atMinutes < nowMinutes + MIN_GAP) return null;
     var run = null;
     rainyRuns(slots).forEach(function (r) {
       if (run) return;
@@ -465,7 +482,7 @@
   }
 
   function eventsOf(plan) {
-    var events = plan.breaks.map(function (b) {
+    var events = plan.breaks.filter(function (b) { return !b.off; }).map(function (b) {
       return {
         kind: 'break',
         index: b.index,
@@ -519,6 +536,7 @@
     var i;
     for (i = 0; i < plan.breaks.length; i += 1) {
       var left = plan.breaks[i].atMinutes - now;
+      if (plan.breaks[i].off) continue;
       if (left > 0 && left <= PRE_BREAK_MINUTES) {
         return { index: plan.breaks[i].index, minutes: left, atMinutes: plan.breaks[i].atMinutes };
       }

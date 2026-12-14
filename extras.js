@@ -483,7 +483,8 @@
     if (!raw || raw.stops == null || raw.startMinutes == null) return null;
     return {
       stops: raw.stops, startMinutes: raw.startMinutes, shiftHours: raw.shiftHours, firstStopOffsetMinutes: raw.delayMinutes,
-      breakTimes: BP.overrideTimes({ breakMode: raw.breakMode, breakTimes: raw.breakTimes }, '')
+      breakTimes: BP.overrideTimes({ breakMode: raw.breakMode, breakTimes: raw.breakTimes }, ''),
+      breakOff: Array.isArray(raw.breakOff) ? raw.breakOff : null
     };
   }
 

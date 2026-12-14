@@ -129,7 +129,8 @@
       wxBreaks: false,
       wxFrom: '',
       wxApplied: '',
-      wxGate: null
+      wxGate: null,
+      breakOff: [false, false]
     };
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -168,6 +169,8 @@
       if (typeof data.wxFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.wxFrom)) base.wxFrom = data.wxFrom;
       if (typeof data.wxApplied === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.wxApplied)) base.wxApplied = data.wxApplied;
       if (data.wxGate && typeof data.wxGate.day === 'string' && Array.isArray(data.wxGate.g)) base.wxGate = data.wxGate;
+      /* v30: the two 15-minute breaks can be switched off. Anyone upgrading has no setting, so both stay on. */
+      if (Array.isArray(data.breakOff)) base.breakOff = [data.breakOff[0] === true, data.breakOff[1] === true];
     } catch (err) {
       return base;
     }
@@ -196,7 +199,8 @@
         wxBreaks: state.wxBreaks,
         wxFrom: state.wxFrom,
         wxApplied: state.wxApplied,
-        wxGate: state.wxGate
+        wxGate: state.wxGate,
+        breakOff: state.breakOff
       }));
     } catch (err) {
       /* Storage can be blocked in private mode. The plan still works for this visit. */
@@ -254,8 +258,15 @@
       startMinutes: state.startMinutes,
       shiftHours: state.shiftHours,
       firstStopOffsetMinutes: state.delayMinutes,
-      breakTimes: brkOverrides()
+      breakTimes: brkOverrides(),
+      breakOff: state.breakOff
     });
+  }
+
+  /* v30: which of the three breaks are on (lunch always is) */
+  function brkOn() {
+    var o = state.breakOff || [false, false];
+    return [!o[0], !o[1], true];
   }
 
   function parseHours(raw) {
@@ -303,13 +314,19 @@
   /* v24: break stop targets are fixed quarters of the load: 1/4, 2/4, 3/4 of total stops. */
   function quarterBreakStops(plan) {
     if (!plan) return null;
+    var on = brkOn();
+    var idx = [0, 1, 2].filter(function (i) { return on[i]; });
+    var n = idx.length;
+    var out = [null, null, null];
     /* v29: Custom break times take their stop targets from the pace projection at each time */
-    if (state.breakMode === 'custom') {
+    if (state.breakMode === 'custom' && n === 3) {
       var proj = projectedBreakStops(plan, null);
       if (proj && proj.length === 3) return proj;
       return plan.breaks.map(function (b) { return b.afterStop; });
     }
-    return [1, 2, 3].map(function (i) { return Math.min(plan.stops, Math.round(plan.stops * i / 4)); });
+    /* equal shares across the breaks that are on: 3 breaks = quarters, 2 = thirds, lunch only = halves */
+    idx.forEach(function (i, k) { out[i] = Math.min(plan.stops, Math.round(plan.stops * (k + 1) / (n + 1))); });
+    return out;
   }
   globalThis.RBBreakStops = function () { return quarterBreakStops(getPlan()); };
 
@@ -417,7 +434,8 @@
     } else {
       els.kicker.textContent = 'Break ' + event.index;
       els.when.textContent = whenClock.text + ' · stop ' + goal;
-      var leg = event.index === 3 ? event.stopsToNext + ' to finish' : event.stopsToNext + ' to next';
+      var later = plan.breaks.some(function (b) { return !b.off && b.index > event.index; });
+      var leg = later ? event.stopsToNext + ' to next' : event.stopsToNext + ' to finish';
       var prefix = target.now < plan.firstStopMinutes ? 'Stop 1 ~' + BP.formatClock(plan.firstStopMinutes).text + ' · ' : '';
       els.meta.textContent = prefix + event.stopsLeft + ' left after · ' + leg;
     }
@@ -454,7 +472,7 @@
       endMs: t0 + plan.endMinutes * 60000,
       assumedLoadMs: t0 + (plan.startMinutes + delay) * 60000,
       stops: plan.stops,
-      breaks: plan.breaks.map(function (b) { return { start: t0 + b.atMinutes * 60000, min: b.kindMin }; })
+      breaks: plan.breaks.filter(function (b) { return !b.off; }).map(function (b) { return { start: t0 + b.atMinutes * 60000, min: b.kindMin }; })
     };
   }
 
@@ -536,7 +554,9 @@
     els.plan.hidden = false;
     var target = BP.nextTarget(plan, clockMinutes());
     els.breaks.replaceChildren();
+    els.breaks.style.gridTemplateColumns = 'repeat(' + plan.breaks.filter(function (b) { return !b.off; }).length + ', 1fr)';
     plan.breaks.forEach(function (item) {
+      if (item.off) return;
       var li = document.createElement('li');
       li.className = 'break';
       if (target.event.kind === 'break' && target.event.index === item.index && target.phase !== 'done') {
@@ -1019,9 +1039,12 @@
     var track = document.getElementById('brk-track');
     var ppm = track && track.clientWidth ? track.clientWidth / span : 0;
     var up = true;
+    var prevI = -1;
     knobs = brkKnobs();
     knobs.forEach(function (k, i) {
-      if (i > 0 && ppm && (times[i] - times[i - 1]) * ppm < 80) up = !up; else up = true;
+      if (k.classList.contains('is-off')) return;
+      if (prevI >= 0 && ppm && (times[i] - times[prevI]) * ppm < 80) up = !up; else up = true;
+      prevI = i;
       k.classList.toggle('tip-down', !up);
     });
     brk.shown = times.slice();
@@ -1041,6 +1064,14 @@
     document.getElementById('brk-t1').textContent = BP.formatClock(sp.end).text;
     var knobs = brkKnobs();
     knobs.forEach(function (k, i) { k.classList.toggle('is-sel', brk.sel === i); });
+    var onT = brkOn();
+    knobs.forEach(function (k, i) {
+      k.classList.toggle('is-off', !onT[i]);
+      if (i < 2) { k.setAttribute('aria-hidden', onT[i] ? 'false' : 'true'); k.tabIndex = onT[i] ? 0 : -1; }
+    });
+    document.querySelectorAll('#brk-opts .brk-opt').forEach(function (b) {
+      b.setAttribute('aria-pressed', onT[Number(b.getAttribute('data-i'))] ? 'true' : 'false');
+    });
     if (brk.anim || brk.drag >= 0) return;
     var times = brkTimes();
     if (times) brkPlace(times);
@@ -1195,6 +1226,24 @@
     brkRunDry(true);
   }
 
+  /* v30: switch a 15-minute break off or on. Lunch is required and has no switch. */
+  function brkToggle(i) {
+    if (i !== 0 && i !== 1) return;
+    if (brk.anim) { window.cancelAnimationFrame(brk.anim); brk.anim = 0; document.getElementById('brk-slider').classList.remove('is-anim'); }
+    var off = [state.breakOff[0], state.breakOff[1]];
+    off[i] = !off[i];
+    state.breakOff = off;
+    if (brk.sel === i && off[i]) brk.sel = -1;
+    if (state.breakMode === 'custom' && Array.isArray(state.breakTimes) && !off[i]) {
+      /* switched back on: fit it between its neighbours again */
+      var sp = brkSpan();
+      state.breakTimes = BP.clampBreakTimes(state.breakTimes, sp.start, sp.end, off).map(function (t) { return Math.round(t); });
+    }
+    brkHaptic(8);
+    persist();
+    renderAll();
+  }
+
   function brkSetMode(mode) {
     var from = brk.shown || brkTimes();
     if (mode === 'quarters') {
@@ -1223,6 +1272,9 @@
       b.addEventListener('click', function () { brkSetMode(b.getAttribute('data-m')); });
     });
     document.getElementById('brk-dry').addEventListener('click', brkTapDry);
+    document.querySelectorAll('#brk-opts .brk-opt').forEach(function (b) {
+      b.addEventListener('click', function () { brkToggle(Number(b.getAttribute('data-i'))); });
+    });
     var track = document.getElementById('brk-track');
     function at(ev) {
       var r = window.RBSide.rect(track);
@@ -1245,7 +1297,7 @@
       k.addEventListener('pointermove', function (ev) {
         if (brk.drag !== i) return;
         var sp = brkSpan();
-        var rng = BP.breakRange(brk.cur, i, sp.start, sp.end);
+        var rng = BP.breakRange(brk.cur, i, sp.start, sp.end, state.breakOff);
         var t = Math.round(at(ev) / 5) * 5;
         t = Math.max(Math.ceil(rng.min / 5) * 5, Math.min(Math.floor(rng.max / 5) * 5, t));
         if (t === brk.cur[i]) return;
@@ -1273,7 +1325,7 @@
         ev.preventDefault();
         var sp = brkSpan();
         var cur = (brk.shown || brkTimes()).slice();
-        var rng = BP.breakRange(cur, i, sp.start, sp.end);
+        var rng = BP.breakRange(cur, i, sp.start, sp.end, state.breakOff);
         var t = Math.max(Math.ceil(rng.min / 5) * 5, Math.min(Math.floor(rng.max / 5) * 5, Math.round(cur[i] / 5) * 5 + (ev.shiftKey ? d * 3 : d)));
         if (t === cur[i]) return;
         cur[i] = t;
@@ -1385,8 +1437,10 @@
     sheet.setAttribute('aria-label', clearReal ? 'End route' : 'End today');
     document.getElementById('clear-checks').hidden = !clearReal;
     var inferred = inferredBreaks();
+    var onB = brkOn();
     document.querySelectorAll('#clear-checks .cs-check').forEach(function (b, i) {
-      b.setAttribute('aria-pressed', inferred[i] ? 'true' : 'false');
+      /* v30: a 15 that is switched off starts unchecked, but can still be checked here */
+      b.setAttribute('aria-pressed', inferred[i] && onB[i] ? 'true' : 'false');
     });
     var stats = document.getElementById('clear-stats');
     stats.hidden = !clearReal;

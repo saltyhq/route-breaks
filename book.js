@@ -54,7 +54,7 @@
   /* ---------- gestures ---------- */
 
   var g = null;
-  var EXCLUDE = '.map, .windy, input, textarea, select, .near-drawer, .chart, .brk-slider';
+  var EXCLUDE = '.map, .windy, input, textarea, select, .near-drawer, .chart, .brk-slider, .brk-opts';
 
   function start(ev, mode) {
     if (ev.touches.length !== 1) { g = null; return; }
