@@ -122,6 +122,17 @@
     var deliveryWindow = endMinutes - firstStopMinutes;
     var segmentMinutes = span / 3;
     var times = [firstStopMinutes + span / 3, firstStopMinutes + (span * 2) / 3, lunchMinutes];
+    /* v29: Custom break times (a null keeps that break's default). Lunch is held inside its legal window. */
+    var custom = Array.isArray(input.breakTimes) && input.breakTimes.some(function (v) { return typeof v === 'number' && isFinite(v); });
+    if (custom) {
+      times = clampBreakTimes(times.map(function (d, i) {
+        var v = input.breakTimes[i];
+        return typeof v === 'number' && isFinite(v) ? v : d;
+      }), startMinutes, endMinutes);
+      lunchMinutes = times[2];
+      span = lunchMinutes - firstStopMinutes;
+      segmentMinutes = span / 3;
+    }
     var prevStop = 0;
     var breaks = [1, 2, 3].map(function (i) {
       var at = times[i - 1];
@@ -155,6 +166,235 @@
       lunchMinutes: Math.round(lunchMinutes),
       endMinutes: endMinutes
     };
+  }
+
+  /* ---------- v29: break times you can set ---------- */
+
+  var MIN_GAP = 30;
+  var FIRST_BREAK_AFTER = 60;
+
+  /* Lunch (the 30m break) must start after the first 2 hours and before the last 2 hours of the shift. */
+  function lunchWindow(startMinutes, shiftHours) {
+    var end = startMinutes + shiftHours * 60;
+    return { min: startMinutes + 120, max: end - 120 };
+  }
+
+  /* Allowed range for one break (index 0..2) given the other two: they never cross and stay 30 min apart. */
+  function breakRange(times, i, startMinutes, endMinutes) {
+    var lw = { min: startMinutes + 120, max: endMinutes - 120 };
+    var lo = startMinutes + FIRST_BREAK_AFTER;
+    if (i === 0) return { min: lo, max: times[1] - MIN_GAP };
+    if (i === 1) return { min: times[0] + MIN_GAP, max: times[2] - MIN_GAP };
+    return { min: Math.max(times[1] + MIN_GAP, lw.min), max: lw.max };
+  }
+
+  /* Holds all three times inside the rules: lunch in its legal window, breaks in order and 30 min apart. */
+  function clampBreakTimes(times, startMinutes, endMinutes) {
+    var lw = { min: startMinutes + 120, max: endMinutes - 120 };
+    var lo = startMinutes + FIRST_BREAK_AFTER;
+    var c = Math.min(lw.max, Math.max(lw.min, times[2]));
+    var b2 = Math.min(c - MIN_GAP, Math.max(lo + MIN_GAP, times[1]));
+    var b1 = Math.min(b2 - MIN_GAP, Math.max(lo, times[0]));
+    return [b1, b2, c];
+  }
+
+  /* The custom times to build today's plan with: [m1, m2, m3] with null where the default stands. */
+  function overrideTimes(saved, today) {
+    var out = [null, null, null];
+    if (!saved) return out;
+    function ok(v) { return typeof v === 'number' && isFinite(v) && v >= 0 && v < MINUTES_PER_DAY; }
+    if (saved.breakMode === 'custom' && Array.isArray(saved.breakTimes)) {
+      [0, 1, 2].forEach(function (i) { if (ok(saved.breakTimes[i])) out[i] = saved.breakTimes[i]; });
+    }
+    if (saved.moves && saved.moves.day === today && Array.isArray(saved.moves.t)) {
+      [0, 1, 2].forEach(function (i) { if (ok(saved.moves.t[i])) out[i] = saved.moves.t[i]; });
+    }
+    return out;
+  }
+
+  /* ---------- v29: Max Dryness ----------
+     The break markers go to the WETTEST times: Jim sits in the van while the rain passes and delivers in the dry.
+     Rain is a 15-minute slot with at least 0.2 mm, or a 60%+ chance. A day with none of those changes nothing. */
+
+  var RAIN_MM = 0.2;
+  var RAIN_PROB = 60;
+  var REACH_SET = 45;
+  var REACH_QUARTERS = 60;
+  var STALE_MIN = 30;
+  var NOW_LEAD = 10;
+  var MIN_GAIN = 10;
+  var REFIRE_SHIFT = 20;
+
+  function isRainy(s) { return s.mm >= RAIN_MM || (s.prob != null && s.prob >= RAIN_PROB); }
+
+  function slotWeight(s) { return s.mm * (s.prob == null ? 1 : s.prob / 100); }
+
+  function isoClock(iso) {
+    var m = /T(\d\d):(\d\d)/.exec(String(iso || ''));
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+
+  /* Open-Meteo JSON (timezone=auto, one day) -> 15-minute slots in wall-clock minutes of that day:
+     [{ from, to, mm, prob }]. Repeated clock times (the hour that happens twice when clocks go back) keep the first. */
+  function rainSlots(json) {
+    if (!json || typeof json !== 'object') return null;
+    var prob = {};
+    var h = json.hourly;
+    if (h && Array.isArray(h.time) && Array.isArray(h.precipitation_probability)) {
+      h.time.forEach(function (t, i) {
+        var c = isoClock(t);
+        var p = h.precipitation_probability[i];
+        if (c != null && typeof p === 'number' && prob[Math.floor(c / 60)] == null) prob[Math.floor(c / 60)] = p;
+      });
+    }
+    var out = [];
+    var seen = {};
+    function add(from, mm) {
+      if (from == null || seen[from]) return;
+      seen[from] = true;
+      var p = prob[Math.floor(from / 60)];
+      out.push({ from: from, to: from + 15, mm: typeof mm === 'number' && isFinite(mm) && mm > 0 ? mm : 0, prob: typeof p === 'number' ? p : null });
+    }
+    var m = json.minutely_15;
+    if (m && Array.isArray(m.time) && Array.isArray(m.precipitation)) {
+      m.time.forEach(function (t, i) { add(isoClock(t), m.precipitation[i]); });
+    } else if (h && Array.isArray(h.time) && Array.isArray(h.precipitation)) {
+      h.time.forEach(function (t, i) {
+        var c = isoClock(t);
+        if (c == null) return;
+        [0, 15, 30, 45].forEach(function (q) { add(c + q, (h.precipitation[i] || 0) / 4); });
+      });
+    }
+    out.sort(function (a, b) { return a.from - b.from; });
+    return out.length ? out : null;
+  }
+
+  /* Contiguous rain: [{ from, to }], each at least 15 minutes. */
+  function rainyRuns(slots) {
+    var runs = [];
+    (slots || []).slice().sort(function (a, b) { return a.from - b.from; }).forEach(function (s) {
+      if (!isRainy(s)) return;
+      var last = runs.length ? runs[runs.length - 1] : null;
+      if (last && s.from <= last.to) last.to = Math.max(last.to, s.to);
+      else runs.push({ from: s.from, to: s.to });
+    });
+    return runs.filter(function (r) { return r.to - r.from >= 15; });
+  }
+
+  /* Rain that falls inside a break starting at t for len minutes: probability-weighted mm, and rainy minutes. */
+  function wetIn(slots, t, len) {
+    var score = 0;
+    var minutes = 0;
+    slots.forEach(function (s) {
+      if (!isRainy(s)) return;
+      var ov = Math.max(0, Math.min(t + len, s.to) - Math.max(t, s.from));
+      if (!ov) return;
+      minutes += ov;
+      score += slotWeight(s) * ov / 15;
+    });
+    return { score: score, minutes: minutes };
+  }
+
+  function isFresh(fetchedAtMs, nowMs, online) {
+    if (online === false) return false;
+    if (typeof fetchedAtMs !== 'number' || !isFinite(fetchedAtMs)) return false;
+    return nowMs - fetchedAtMs <= STALE_MIN * 60000;
+  }
+
+  /* The best placement of the not-yet-taken breaks: the one with the MOST rain inside the breaks (so the
+     delivery time stays dry), on a 5-minute grid within reach of each set time, with lunch in its legal window,
+     breaks in order and 30 minutes apart. Ties go to the smallest total move. Returns null unless it clearly helps
+     (10+ minutes less rain while delivering, or about 30% less). opts: { reach, fixed: [t|null x3], notBefore } */
+  function optimizeBreaks(plan, slots, opts) {
+    if (!plan || !slots || !slots.length) return null;
+    var o = opts || {};
+    var reach = o.reach || REACH_SET;
+    var fixed = o.fixed || [];
+    var start = plan.startMinutes;
+    var lw = lunchWindow(start, plan.shiftHours);
+    var planned = plan.breaks.map(function (b) { return b.atMinutes; });
+    var lens = plan.breaks.map(function (b) { return b.kindMin; });
+    var lo1 = start + FIRST_BREAK_AFTER;
+    var cands = [0, 1, 2].map(function (i) {
+      var list = [];
+      var from = typeof fixed[i] === 'number' ? fixed[i] : Math.ceil((planned[i] - reach) / 5) * 5;
+      var to = typeof fixed[i] === 'number' ? fixed[i] : planned[i] + reach;
+      for (var t = from; t <= to; t += 5) {
+        if (typeof o.notBefore === 'number' && t < o.notBefore && typeof fixed[i] !== 'number') continue;
+        if (i === 2 && (t < lw.min || t > lw.max)) continue;
+        if (i < 2 && t < lo1) continue;
+        var w = wetIn(slots, t, lens[i]);
+        list.push({ t: t, score: w.score, min: w.minutes });
+      }
+      return list;
+    });
+    var plannedWet = [0, 1, 2].map(function (i) { return wetIn(slots, planned[i], lens[i]); });
+    var plannedScore = plannedWet[0].score + plannedWet[1].score + plannedWet[2].score;
+    var plannedMin = plannedWet[0].minutes + plannedWet[1].minutes + plannedWet[2].minutes;
+    var total = wetIn(slots, plan.firstStopMinutes, plan.endMinutes - plan.firstStopMinutes).minutes;
+    if (total <= 0) return null;
+    var best = null;
+    cands[0].forEach(function (a) {
+      cands[1].forEach(function (b) {
+        if (b.t < a.t + MIN_GAP) return;
+        cands[2].forEach(function (c) {
+          if (c.t < b.t + MIN_GAP) return;
+          var score = a.score + b.score + c.score;
+          var min = a.min + b.min + c.min;
+          var shift = Math.abs(a.t - planned[0]) + Math.abs(b.t - planned[1]) + Math.abs(c.t - planned[2]);
+          var better = !best || score > best.score + 1e-9 ||
+            (Math.abs(score - best.score) <= 1e-9 && (min > best.minutes || (min === best.minutes && shift < best.shift)));
+          if (better) best = { times: [a.t, b.t, c.t], score: score, minutes: min, shift: shift };
+        });
+      });
+    });
+    if (!best || best.score <= plannedScore + 1e-9) return null;
+    var gain = best.minutes - plannedMin;
+    var wetBefore = total - plannedMin;
+    if (!(gain >= MIN_GAIN || (gain >= 5 && wetBefore > 0 && gain / wetBefore >= 0.3))) return null;
+    return { times: best.times, score: best.score, minutes: best.minutes, shift: best.shift,
+      plannedScore: plannedScore, plannedMinutes: plannedMin, gain: gain, wetBefore: wetBefore, wetAfter: total - best.minutes };
+  }
+
+  /* During the shift: is NOW a good time to take the next untaken break? Rain is starting (or has started) and lasts
+     at least the break's length, now is inside that break's band, lunch is inside its legal window, spacing holds,
+     and taking it now keeps at least 10 more rainy minutes inside the break than the planned time would.
+     ctx: { taken: [bool x3], lastStart: minutes | null, reach }. Returns { index, run, gain } or null. */
+  function breakNow(plan, slots, nowMinutes, ctx) {
+    if (!plan || !slots || !slots.length) return null;
+    var c = ctx || {};
+    var taken = c.taken || [];
+    var reach = c.reach || REACH_SET;
+    var i = -1;
+    [0, 1, 2].forEach(function (k) { if (i < 0 && !taken[k]) i = k; });
+    if (i < 0) return null;
+    var b = plan.breaks[i];
+    var len = b.kindMin;
+    if (Math.abs(nowMinutes - b.atMinutes) > reach) return null;
+    var lw = lunchWindow(plan.startMinutes, plan.shiftHours);
+    if (i === 2 && (nowMinutes < lw.min || nowMinutes > lw.max)) return null;
+    if (i < 2 && nowMinutes < plan.startMinutes + FIRST_BREAK_AFTER) return null;
+    if (typeof c.lastStart === 'number' && nowMinutes < c.lastStart + MIN_GAP) return null;
+    if (i < 2 && plan.breaks[i + 1].atMinutes < nowMinutes + MIN_GAP) return null;
+    var run = null;
+    rainyRuns(slots).forEach(function (r) {
+      if (run) return;
+      if (r.from <= nowMinutes + NOW_LEAD && r.to > nowMinutes && r.to - Math.max(r.from, nowMinutes) >= len) run = r;
+    });
+    if (!run) return null;
+    var now = wetIn(slots, nowMinutes, len);
+    var then = wetIn(slots, b.atMinutes, len);
+    var gain = now.minutes - then.minutes;
+    if (gain < MIN_GAIN) return null;
+    return { index: b.index, run: run, gain: gain };
+  }
+
+  /* Tells you once per break. Fires again only if the rain's start moves 20+ minutes. prev: { runFrom } or null. */
+  function gateNotice(prev, cand) {
+    if (!cand) return { entry: prev || null, fire: null };
+    if (!prev) return { entry: { runFrom: cand.run.from }, fire: cand };
+    if (Math.abs(cand.run.from - prev.runFrom) >= REFIRE_SHIFT) return { entry: { runFrom: cand.run.from }, fire: cand };
+    return { entry: prev, fire: null };
   }
 
   function formatClock(totalMinutes) {
@@ -440,6 +680,19 @@
     parseTimeToken: parseTimeToken,
     parseRouteInput: parseRouteInput,
     buildPlan: buildPlan,
+    lunchWindow: lunchWindow,
+    breakRange: breakRange,
+    clampBreakTimes: clampBreakTimes,
+    overrideTimes: overrideTimes,
+    rainSlots: rainSlots,
+    rainyRuns: rainyRuns,
+    wetIn: wetIn,
+    isFresh: isFresh,
+    optimizeBreaks: optimizeBreaks,
+    breakNow: breakNow,
+    gateNotice: gateNotice,
+    REACH_SET: REACH_SET,
+    REACH_QUARTERS: REACH_QUARTERS,
     formatClock: formatClock,
     formatTimeInput: formatTimeInput,
     formatDuration: formatDuration,

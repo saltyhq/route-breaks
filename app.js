@@ -14,6 +14,11 @@
 
   var state = load();
   var shifts = loadShifts();
+  var BRK_DUR = 460;
+  var BRK_STAGGER = 60;
+  /* v29: Breaks card and Max Dryness state (declared early: the first render uses it) */
+  var brk = { sel: -1, drag: -1, shown: null, anim: 0, slots: null, slotsAt: 0, slotsDay: '', pending: null, lastTry: 0,
+    busy: false, notice: null, evalKey: 0, dismissed: {}, timer: 0 };
   var lastSource = 'split';
   var wakeSentinel = null;
 
@@ -54,6 +59,7 @@
     formUrl: document.getElementById('form-url'),
     resetForm: document.getElementById('reset-form'),
     clearDay: document.getElementById('clear-day'),
+    clearSheet: document.getElementById('clear-sheet'),
     wake: document.getElementById('wake'),
     wakeStatus: document.getElementById('wake-status'),
     left: document.getElementById('left-stop'),
@@ -116,7 +122,14 @@
       currentStop: null,
       packages: null,
       day: null,
-      loadedAt: null
+      loadedAt: null,
+      breakMode: 'quarters',
+      breakTimes: null,
+      breakPrev: null,
+      wxBreaks: false,
+      wxFrom: '',
+      wxApplied: '',
+      wxGate: null
     };
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -141,6 +154,20 @@
       if (Number.isInteger(data.packages) && data.packages >= 0 && data.packages <= 99999) base.packages = data.packages;
       if (typeof data.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.day)) base.day = data.day;
       if (typeof data.loadedAt === 'number' && isFinite(data.loadedAt)) base.loadedAt = data.loadedAt;
+      /* v29: break spacing. Anyone upgrading from v28 has none of these, so they stay on quarters. */
+      function times3(v) {
+        if (!Array.isArray(v) || v.length !== 3) return null;
+        var ok = v.every(function (t) { return typeof t === 'number' && isFinite(t) && t >= 0 && t < 1440; });
+        return ok ? v.slice() : null;
+      }
+      if (data.breakMode === 'custom' && times3(data.breakTimes)) { base.breakMode = 'custom'; base.breakTimes = times3(data.breakTimes); }
+      if (data.breakPrev && (data.breakPrev.mode === 'quarters' || data.breakPrev.mode === 'custom')) {
+        base.breakPrev = { mode: data.breakPrev.mode, times: times3(data.breakPrev.times) };
+      }
+      base.wxBreaks = data.wxBreaks === true;
+      if (typeof data.wxFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.wxFrom)) base.wxFrom = data.wxFrom;
+      if (typeof data.wxApplied === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.wxApplied)) base.wxApplied = data.wxApplied;
+      if (data.wxGate && typeof data.wxGate.day === 'string' && Array.isArray(data.wxGate.g)) base.wxGate = data.wxGate;
     } catch (err) {
       return base;
     }
@@ -162,7 +189,14 @@
         currentStop: state.currentStop,
         packages: state.packages,
         day: state.day,
-        loadedAt: state.loadedAt
+        loadedAt: state.loadedAt,
+        breakMode: state.breakMode,
+        breakTimes: state.breakTimes,
+        breakPrev: state.breakPrev,
+        wxBreaks: state.wxBreaks,
+        wxFrom: state.wxFrom,
+        wxApplied: state.wxApplied,
+        wxGate: state.wxGate
       }));
     } catch (err) {
       /* Storage can be blocked in private mode. The plan still works for this visit. */
@@ -219,7 +253,8 @@
       stops: state.stops,
       startMinutes: state.startMinutes,
       shiftHours: state.shiftHours,
-      firstStopOffsetMinutes: state.delayMinutes
+      firstStopOffsetMinutes: state.delayMinutes,
+      breakTimes: brkOverrides()
     });
   }
 
@@ -246,6 +281,7 @@
   }
 
   function renderAll() {
+    renderBrk();
     renderNow();
     renderPlan();
     renderMileage();
@@ -254,7 +290,6 @@
     renderNet();
     updateExtras();
     renderHistory();
-    renderBreakLog();
   }
 
   function renderSegs() {
@@ -268,8 +303,15 @@
   /* v24: break stop targets are fixed quarters of the load: 1/4, 2/4, 3/4 of total stops. */
   function quarterBreakStops(plan) {
     if (!plan) return null;
+    /* v29: Custom break times take their stop targets from the pace projection at each time */
+    if (state.breakMode === 'custom') {
+      var proj = projectedBreakStops(plan, null);
+      if (proj && proj.length === 3) return proj;
+      return plan.breaks.map(function (b) { return b.afterStop; });
+    }
     return [1, 2, 3].map(function (i) { return Math.min(plan.stops, Math.round(plan.stops * i / 4)); });
   }
+  globalThis.RBBreakStops = function () { return quarterBreakStops(getPlan()); };
 
   function projectedBreakStops(plan, target) {
     if (!plan || !globalThis.RouteMap || !RouteMap.paceInfo) return null;
@@ -331,6 +373,7 @@
   }
 
   function renderNow() {
+    brkEvaluate();
     var minutes = clockMinutes();
     var clock = BP.formatClock(minutes);
     els.clock.textContent = clock.text;
@@ -486,13 +529,10 @@
   function renderPlan() {
     var plan = getPlan();
     if (!plan) {
-      /* After Reset a running break can still be ended from the logger. */
-      els.plan.hidden = !breakRun;
-      els.plan.classList.toggle('log-only', Boolean(breakRun));
+      els.plan.hidden = true;
       els.breaks.replaceChildren();
       return;
     }
-    els.plan.classList.remove('log-only');
     els.plan.hidden = false;
     var target = BP.nextTarget(plan, clockMinutes());
     els.breaks.replaceChildren();
@@ -742,7 +782,11 @@
       else if (ev.key === 'Escape') closePad();
     });
     /* a quiet "Check count?" on the status line opens the same pad */
-    els.pill.addEventListener('click', function () { if (els.pill.getAttribute('data-tone') === 'check') openPad(); });
+    els.pill.addEventListener('click', function () {
+      var tone = els.pill.getAttribute('data-tone');
+      if (tone === 'check') openPad();
+      else if (tone === 'wx') brkDismissNotice();
+    });
   }
 
   /* ---------- v22: tap Done -> compact -/+ adjuster (auto-hides after 5 s idle or a tap elsewhere) ---------- */
@@ -838,25 +882,7 @@
   }
 
 
-  /* ---------- break logger (portrait): tap 15m / 30m to start, tap again to end ---------- */
-
-  var BREAKLOG_KEY = 'route-breaks.breaklog';
-  var breakRun = null; /* { type, start, date } while a break is running */
-
-  function loadBreakRun() {
-    try {
-      var r = JSON.parse(localStorage.getItem(BREAKLOG_KEY));
-      if (r && (r.type === 15 || r.type === 30) && typeof r.start === 'number' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) return r;
-    } catch (err) { /* ignore */ }
-    return null;
-  }
-
-  function saveBreakRun() {
-    try {
-      if (breakRun) localStorage.setItem(BREAKLOG_KEY, JSON.stringify(breakRun));
-      else localStorage.removeItem(BREAKLOG_KEY);
-    } catch (err) { /* private mode */ }
-  }
+  /* ---------- breaks: found by GPS, edited only on the End sheet ---------- */
 
   function shiftDateForLog() {
     return state.day || localDay(new Date());
@@ -867,8 +893,9 @@
     var found = null;
     list.forEach(function (e) { if (e.date === date) found = e; });
     if (found) {
+      if (!RS.canAddBreak(found.breaks, entry)) return;
       found.breaks = RS.cleanBreaks(found.breaks.concat([entry]));
-    } else if (state.stops != null) {
+    } else if (state.stops != null && isRealDay()) {
       list = RS.upsert(list, {
         date: date, stops: state.stops, packages: state.packages,
         done: state.currentStop == null ? 0 : state.currentStop,
@@ -882,70 +909,59 @@
     renderHistory();
   }
 
-  function finishBreak(endMs) {
-    if (!breakRun) return;
-    var end = Math.max(endMs, breakRun.start);
-    addBreakToHistory(breakRun.date, { type: breakRun.type, start: breakRun.start, end: end });
-    breakRun = null;
-    saveBreakRun();
-  }
-
-  function toggleBreak(type) {
-    var now = Date.now();
-    if (breakRun && breakRun.type === type) {
-      finishBreak(now);
-    } else {
-      if (breakRun) finishBreak(now);
-      breakRun = { type: type, start: now, date: shiftDateForLog() };
-      saveBreakRun();
-    }
-    renderBreakLog();
-  }
-
-  function renderBreakLog() {
-    var box = document.getElementById('break-log');
-    if (!box) return;
-    box.querySelectorAll('.blog-btn').forEach(function (b) {
-      var type = Number(b.getAttribute('data-type'));
-      var on = Boolean(breakRun && breakRun.type === type);
-      b.classList.toggle('is-on', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      b.textContent = on ? 'End ' + type + 'm' : type + 'm';
-    });
-    var status = document.getElementById('break-log-status');
-    if (breakRun) {
-      var mins = Math.max(0, Math.floor((Date.now() - breakRun.start) / 60000));
-      status.textContent = 'On break · ' + mins + ' min';
-    } else {
-      var today = shifts.filter(function (e) { return e.date === shiftDateForLog(); })[0];
-      var bs = today ? RS.breakSummary(today) : { count: 0 };
-      status.textContent = bs.count ? bs.count + (bs.count === 1 ? ' break' : ' breaks') + ' · ' + bs.minutes + ' min' : '';
-    }
-  }
-
-  function bindBreakLog() {
-    breakRun = loadBreakRun();
-    var box = document.getElementById('break-log');
-    if (!box) return;
-    box.querySelectorAll('.blog-btn').forEach(function (b) {
-      b.addEventListener('click', function () { toggleBreak(Number(b.getAttribute('data-type'))); });
-    });
-    renderBreakLog();
-  }
-
   /* ---------- shift history (kept on this phone; Reset never clears it) ---------- */
 
+  /* GPS stops per saved route day, read straight from the route store (RouteMap isn't started yet). */
+  function gpsStopsByDate() {
+    var out = {};
+    try {
+      var r = JSON.parse(localStorage.getItem('route-breaks.route')) || {};
+      Object.keys(r).forEach(function (k) {
+        var d = r[k];
+        if (!d || typeof d !== 'object') return;
+        out[k] = d.arch ? (d.sum && d.sum.stops) || 0 : Array.isArray(d.stops) ? d.stops.length : 0;
+      });
+    } catch (err) { /* none */ }
+    return out;
+  }
+
+  /* v29: older saves can hold extra "breaks" and empty test days. Repair on load; the old copy is kept once. */
   function loadShifts() {
-    try { return RS.sanitize(JSON.parse(localStorage.getItem(HISTORY_KEY))); } catch (err) { return []; }
+    var rawText = null;
+    var list = [];
+    try { rawText = localStorage.getItem(HISTORY_KEY); list = RS.sanitize(JSON.parse(rawText)); } catch (err) { return []; }
+    var res = RS.purgeEmpty(list, gpsStopsByDate(), localDay(new Date()));
+    try {
+      if (rawText && JSON.stringify(res.list) !== rawText) {
+        if (!localStorage.getItem(HISTORY_KEY + '.pre-v29')) localStorage.setItem(HISTORY_KEY + '.pre-v29', rawText);
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(res.list));
+      }
+    } catch (err) { /* private mode */ }
+    return res.list;
   }
 
   function saveShifts() {
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(shifts)); } catch (err) { /* private mode */ }
   }
 
+  function gpsStopsToday() {
+    var s = globalThis.RouteMap && RouteMap.dayStats ? RouteMap.dayStats() : null;
+    return s ? s.gpsStops : 0;
+  }
+
+  /* v29: only a real route (a stop done, or GPS stops) is saved to past workdays and Stats. */
+  function isRealDay() {
+    return (state.currentStop || 0) > 0 || gpsStopsToday() > 0;
+  }
+
   /* Called whenever Stops, Packages or Done changes. */
   function logToday() {
     if (state.stops == null) return;
+    if (!isRealDay()) {
+      var had = null;
+      shifts.forEach(function (e) { if (e.date === state.day) had = e; });
+      if (!had || !(had.done > 0)) return;
+    }
     if (!state.day) {
       state.day = localDay(new Date());
       persist();
@@ -961,6 +977,477 @@
     });
     saveShifts();
     renderHistory();
+  }
+
+  /* ---------- v29: Breaks card (Settings) + Max Dryness ---------- */
+
+
+  function brkSpan() {
+    var s = state.startMinutes != null ? state.startMinutes : 450;
+    return { start: s, end: s + state.shiftHours * 60 };
+  }
+
+  function brkOverrides() {
+    return BP.overrideTimes({ breakMode: state.breakMode, breakTimes: state.breakTimes }, localDay(new Date()));
+  }
+
+  /* where the three breaks sit right now (minutes of the day) */
+  function brkTimes() {
+    var sp = brkSpan();
+    var p = BP.buildPlan({ stops: state.stops || 100, startMinutes: sp.start, shiftHours: state.shiftHours, firstStopOffsetMinutes: state.delayMinutes, breakTimes: brkOverrides() });
+    return p ? p.breaks.map(function (b) { return b.atMinutes; }) : null;
+  }
+
+  function brkKnobs() { return document.querySelectorAll('#brk-track .brk-knob'); }
+
+  function brkPlace(times) {
+    var sp = brkSpan();
+    var span = sp.end - sp.start;
+    var lw = BP.lunchWindow(sp.start, state.shiftHours);
+    var band = document.getElementById('brk-band');
+    band.style.left = (Math.max(0, (lw.min - sp.start) / span) * 100) + '%';
+    band.style.width = (Math.max(0, (lw.max - lw.min) / span) * 100) + '%';
+    var knobs = brkKnobs();
+    knobs.forEach(function (k, i) {
+      var t = times[i];
+      k.style.left = ((t - sp.start) / span * 100) + '%';
+      k.setAttribute('aria-valuenow', String(Math.round(t)));
+      k.setAttribute('aria-valuetext', BP.formatClock(t).text);
+      k.querySelector('.brk-tip').textContent = BP.formatClock(t).text;
+    });
+    /* labels that would collide take turns above and below the bar */
+    var track = document.getElementById('brk-track');
+    var ppm = track && track.clientWidth ? track.clientWidth / span : 0;
+    var up = true;
+    knobs = brkKnobs();
+    knobs.forEach(function (k, i) {
+      if (i > 0 && ppm && (times[i] - times[i - 1]) * ppm < 80) up = !up; else up = true;
+      k.classList.toggle('tip-down', !up);
+    });
+    brk.shown = times.slice();
+  }
+
+  function renderBrk() {
+    var card = document.getElementById('brk-card');
+    if (!card) return;
+    var custom = state.breakMode === 'custom';
+    document.getElementById('brk-slider').setAttribute('data-mode', custom ? 'custom' : 'quarters');
+    document.querySelectorAll('#brk-mode button').forEach(function (b) { b.classList.toggle('is-on', (b.getAttribute('data-m') === 'custom') === custom); });
+    var dry = document.getElementById('brk-dry');
+    dry.setAttribute('aria-pressed', state.wxBreaks ? 'true' : 'false');
+    dry.classList.toggle('is-busy', brk.busy);
+    var sp = brkSpan();
+    document.getElementById('brk-t0').textContent = BP.formatClock(sp.start).text;
+    document.getElementById('brk-t1').textContent = BP.formatClock(sp.end).text;
+    var knobs = brkKnobs();
+    knobs.forEach(function (k, i) { k.classList.toggle('is-sel', brk.sel === i); });
+    if (brk.anim || brk.drag >= 0) return;
+    var times = brkTimes();
+    if (times) brkPlace(times);
+  }
+
+  function brkHaptic(ms) {
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (err) { /* not supported */ }
+  }
+
+  function brkEase(x) {
+    /* a gentle spring: one soft overshoot, then rest */
+    var c1 = 0.9;
+    var c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  }
+
+
+  /* slide the three markers to new times: ~0.5 s, a little later for each, a soft glow where they land */
+  function brkAnimate(from, to) {
+    var knobs = brkKnobs();
+    if (brk.anim) { window.cancelAnimationFrame(brk.anim); brk.anim = 0; }
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var moved = to.some(function (t, i) { return Math.abs(t - from[i]) >= 1; });
+    if (reduce || !moved || !from) { brk.anim = 0; brkPlace(to); return; }
+    var t0 = performance.now();
+    var landed = [false, false, false];
+    document.getElementById('brk-slider').classList.add('is-anim');
+    function frame(now) {
+      var cur = [0, 1, 2].map(function (i) {
+        var x = Math.max(0, Math.min(1, (now - t0 - i * BRK_STAGGER) / BRK_DUR));
+        if (x >= 1 && !landed[i] && Math.abs(to[i] - from[i]) >= 1) {
+          landed[i] = true;
+          knobs[i].classList.remove('is-land');
+          void knobs[i].offsetWidth;
+          knobs[i].classList.add('is-land');
+          window.setTimeout(function () { knobs[i].classList.remove('is-land'); }, 700);
+          if (i === 2 || landed.every(Boolean)) brkHaptic(10);
+        }
+        return from[i] + (to[i] - from[i]) * brkEase(x);
+      });
+      brkPlace(cur);
+      var done = now - t0 >= BRK_DUR + 2 * BRK_STAGGER;
+      if (done) {
+        brk.anim = 0;
+        document.getElementById('brk-slider').classList.remove('is-anim');
+        brkPlace(to);
+        return;
+      }
+      brk.anim = window.requestAnimationFrame(frame);
+    }
+    brk.anim = window.requestAnimationFrame(frame);
+  }
+
+  function brkPulse() {
+    var s = document.getElementById('brk-slider');
+    s.classList.remove('is-pulse');
+    void s.offsetWidth;
+    s.classList.add('is-pulse');
+    window.setTimeout(function () { s.classList.remove('is-pulse'); }, 900);
+  }
+
+  function brkSetTimes(times) {
+    state.breakMode = 'custom';
+    state.breakTimes = times.map(function (t) { return Math.round(t); });
+  }
+
+  /* the Open-Meteo forecast for the day at the van's last known place; null when offline, slow or failing */
+  function brkForecast(force) {
+    var now = Date.now();
+    var day = localDay(new Date());
+    if (brk.slotsDay !== day) { brk.slots = null; brk.slotsAt = 0; brk.slotsDay = day; }
+    if (!force && brk.slots && BP.isFresh(brk.slotsAt, now, navigator.onLine)) return Promise.resolve(brk.slots);
+    if (navigator.onLine === false) return Promise.resolve(null);
+    if (brk.pending) return brk.pending;
+    brk.lastTry = now;
+    var where = (globalThis.RouteExtras && RouteExtras.position && RouteExtras.position()) || DEFAULT_POS;
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + where.lat.toFixed(4) + '&longitude=' + where.lon.toFixed(4) +
+      '&minutely_15=precipitation&hourly=precipitation_probability,precipitation&forecast_days=1&timezone=auto';
+    var request = fetch(url).then(function (r) { return r.ok ? r.json() : null; });
+    var timeout = new Promise(function (resolve) { window.setTimeout(function () { resolve(null); }, 9000); });
+    brk.pending = Promise.race([request, timeout]).then(function (json) {
+      var slots = BP.rainSlots(json);
+      if (slots) { brk.slots = slots; brk.slotsAt = Date.now(); brk.slotsDay = day; }
+      return slots;
+    }).catch(function () { return null; }).then(function (s) { brk.pending = null; return s; });
+    return brk.pending;
+  }
+
+  /* Max Dryness before the shift: markers slide to the wettest legal times (the rain falls on the breaks) */
+  function brkRunDry(manual) {
+    if (brk.busy) return Promise.resolve();
+    brk.busy = true;
+    renderBrk();
+    return brkForecast(manual).then(function (slots) {
+      brk.busy = false;
+      if (!state.wxBreaks || loadedToday()) { renderBrk(); return; }
+      var from = brk.shown || brkTimes();
+      if (slots) state.wxApplied = localDay(new Date());
+      if (state.breakPrev) {
+        state.breakMode = state.breakPrev.mode;
+        state.breakTimes = state.breakPrev.times;
+        state.breakPrev = null;
+      }
+      var plan = getPlan();
+      var opt = slots && plan ? BP.optimizeBreaks(plan, slots, { reach: state.breakMode === 'custom' ? BP.REACH_SET : BP.REACH_QUARTERS }) : null;
+      if (!opt) {
+        persist();
+        renderAll();
+        var back = brkTimes();
+        if (back && from) { brk.shown = from; brkAnimate(from, back); }
+        brkPulse();
+        return;
+      }
+      state.breakPrev = { mode: state.breakMode, times: state.breakTimes };
+      brkSetTimes(opt.times);
+      persist();
+      renderAll();
+      brkAnimate(from, brkTimes());
+    });
+  }
+
+  function brkTurnOffDry() {
+    state.wxBreaks = false;
+    state.wxApplied = '';
+    setNotice(null);
+    var from = brk.shown || brkTimes();
+    if (state.breakPrev) {
+      state.breakMode = state.breakPrev.mode;
+      state.breakTimes = state.breakPrev.times;
+      state.breakPrev = null;
+    }
+    persist();
+    renderAll();
+    var to = brkTimes();
+    if (from && to) { brk.shown = from; brkAnimate(from, to); }
+  }
+
+  function brkTapDry() {
+    if (state.wxBreaks) { brkTurnOffDry(); return; }
+    state.wxBreaks = true;
+    var today = localDay(new Date());
+    if (loadedToday()) {
+      /* turned on mid-shift: it starts with tomorrow's shift */
+      var t = new Date(); t.setDate(t.getDate() + 1);
+      state.wxFrom = localDay(t);
+      persist();
+      renderBrk();
+      return;
+    }
+    state.wxFrom = today;
+    persist();
+    brkRunDry(true);
+  }
+
+  function brkSetMode(mode) {
+    var from = brk.shown || brkTimes();
+    if (mode === 'quarters') {
+      if (state.breakMode === 'quarters' && !state.wxBreaks) return;
+      state.breakMode = 'quarters';
+      state.wxBreaks = false;
+      state.wxApplied = '';
+      state.breakPrev = null;
+      setNotice(null);
+      persist();
+      renderAll();
+      var to = brkTimes();
+      if (from && to) { brk.shown = from; brkAnimate(from, to); }
+      return;
+    }
+    if (state.breakMode === 'custom') return;
+    brkSetTimes(from || brkTimes());
+    persist();
+    renderAll();
+  }
+
+  function bindBrk() {
+    var slider = document.getElementById('brk-slider');
+    if (!slider) return;
+    document.querySelectorAll('#brk-mode button').forEach(function (b) {
+      b.addEventListener('click', function () { brkSetMode(b.getAttribute('data-m')); });
+    });
+    document.getElementById('brk-dry').addEventListener('click', brkTapDry);
+    var track = document.getElementById('brk-track');
+    function at(ev) {
+      var r = window.RBSide.rect(track);
+      var p = window.RBSide.pt(ev.clientX, ev.clientY);
+      var sp = brkSpan();
+      var f = Math.max(0, Math.min(1, (p.x - r.left) / Math.max(1, r.width)));
+      return sp.start + f * (sp.end - sp.start);
+    }
+    brkKnobs().forEach(function (k, i) {
+      k.addEventListener('pointerdown', function (ev) {
+        if (brk.anim) { window.cancelAnimationFrame(brk.anim); brk.anim = 0; slider.classList.remove('is-anim'); }
+        brk.sel = i;
+        brk.drag = i;
+        brk.cur = (brk.shown || brkTimes()).slice();
+        brk.moved = false;
+        try { k.setPointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
+        brkKnobs().forEach(function (o, j) { o.classList.toggle('is-sel', j === i); o.classList.toggle('is-drag', j === i); });
+        ev.preventDefault();
+      });
+      k.addEventListener('pointermove', function (ev) {
+        if (brk.drag !== i) return;
+        var sp = brkSpan();
+        var rng = BP.breakRange(brk.cur, i, sp.start, sp.end);
+        var t = Math.round(at(ev) / 5) * 5;
+        t = Math.max(Math.ceil(rng.min / 5) * 5, Math.min(Math.floor(rng.max / 5) * 5, t));
+        if (t === brk.cur[i]) return;
+        brk.cur[i] = t;
+        brk.moved = true;
+        brkHaptic(4);
+        brkPlace(brk.cur);
+        slider.setAttribute('data-mode', 'custom');
+      });
+      function release() {
+        if (brk.drag !== i) return;
+        brk.drag = -1;
+        k.classList.remove('is-drag');
+        if (brk.moved) {
+          brkSetTimes(brk.cur);
+          persist();
+          renderAll();
+        }
+      }
+      k.addEventListener('pointerup', release);
+      k.addEventListener('pointercancel', release);
+      k.addEventListener('keydown', function (ev) {
+        var d = ev.key === 'ArrowLeft' || ev.key === 'ArrowDown' ? -5 : ev.key === 'ArrowRight' || ev.key === 'ArrowUp' ? 5 : 0;
+        if (!d) return;
+        ev.preventDefault();
+        var sp = brkSpan();
+        var cur = (brk.shown || brkTimes()).slice();
+        var rng = BP.breakRange(cur, i, sp.start, sp.end);
+        var t = Math.max(Math.ceil(rng.min / 5) * 5, Math.min(Math.floor(rng.max / 5) * 5, Math.round(cur[i] / 5) * 5 + (ev.shiftKey ? d * 3 : d)));
+        if (t === cur[i]) return;
+        cur[i] = t;
+        brk.sel = i;
+        brkSetTimes(cur);
+        persist();
+        renderAll();
+      });
+    });
+    document.addEventListener('pointerdown', function (ev) {
+      if (brk.sel < 0 || ev.target.closest && ev.target.closest('#brk-track')) return;
+      brk.sel = -1;
+      renderBrk();
+    });
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') brkResume(); });
+    renderBrk();
+    brkResume();
+  }
+
+  function brkResume() {
+    if (!state.wxBreaks) return;
+    var today = localDay(new Date());
+    if (state.wxFrom && state.wxFrom <= today && !loadedToday() && state.wxApplied !== today) brkRunDry(false);
+    else if (brkActive()) brkForecast(false);
+  }
+
+  /* ---------- in the shift: say so only when taking the break NOW is clearly the drier choice ---------- */
+
+  function brkActive() {
+    return Boolean(state.wxBreaks && state.wxFrom && state.wxFrom <= localDay(new Date()) && loadedToday());
+  }
+
+  function setNotice(n) {
+    brk.notice = n;
+    if (globalThis.RouteMap && RouteMap.setHint) RouteMap.setHint(n ? n.text : '');
+  }
+
+  function brkEvaluate() {
+    var key = Math.floor(Date.now() / 60000);
+    if (key === brk.evalKey) return;
+    brk.evalKey = key;
+    var today = localDay(new Date());
+    if (state.wxBreaks && state.breakPrev && state.wxApplied !== today && loadedToday()) {
+      /* yesterday's rain-fitted times are not today's: if the day was loaded before it could re-run, go back to the user's own setting */
+      state.breakMode = state.breakPrev.mode;
+      state.breakTimes = state.breakPrev.times;
+      state.breakPrev = null;
+      persist();
+      renderAll();
+    }
+    if (state.wxBreaks && state.wxFrom && state.wxFrom <= today && !loadedToday() && state.wxApplied !== today && Date.now() - brk.lastTry > 60000) brkRunDry(false);
+    var plan = getPlan();
+    if (!brkActive() || !plan || !globalThis.RouteMap || !RouteMap.paceInfo) { if (brk.notice) setNotice(null); return; }
+    if (!BP.isFresh(brk.slotsAt, Date.now(), navigator.onLine)) {
+      if (brk.notice) setNotice(null);
+      if (Date.now() - brk.lastTry > 5 * 60000) brkForecast(true);
+      return;
+    }
+    if (Date.now() - brk.slotsAt > 15 * 60000 && Date.now() - brk.lastTry > 60000) brkForecast(true);
+    var info = RouteMap.paceInfo();
+    var kinds = (info.breaks || []);
+    var n15 = kinds.filter(function (b) { return b.kind === 'break'; }).length;
+    var nLunch = kinds.filter(function (b) { return b.kind === 'lunch'; }).length;
+    var midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    var last = null;
+    kinds.forEach(function (b) { var m = (b.arr - midnight.getTime()) / 60000; if (last == null || m > last) last = m; });
+    var cand = BP.breakNow(plan, brk.slots, clockMinutes(), {
+      taken: [n15 >= 1, n15 >= 2, nLunch >= 1], lastStart: last, reach: state.breakMode === 'custom' ? BP.REACH_SET : BP.REACH_QUARTERS
+    });
+    if (!state.wxGate || state.wxGate.day !== today) state.wxGate = { day: today, g: [null, null, null] };
+    if (!cand) { if (brk.notice) setNotice(null); return; }
+    var idx = cand.index - 1;
+    var gate = BP.gateNotice(state.wxGate.g[idx], cand);
+    state.wxGate.g[idx] = gate.entry;
+    if (gate.fire) {
+      persist();
+      brk.dismissed[cand.index] = false;
+      setNotice({ index: cand.index, text: 'Rain now, good time for ' + (cand.index === 3 ? 'Lunch' : 'Break ' + cand.index) });
+      brkHaptic([20, 40, 20]);
+      if (state.sound && globalThis.RouteExtras && RouteExtras.testChime) RouteExtras.testChime();
+    } else if (brk.notice && brk.notice.index !== cand.index) {
+      setNotice(null);
+    }
+  }
+
+  function brkDismissNotice() {
+    if (!brk.notice) return;
+    brk.dismissed[brk.notice.index] = true;
+    setNotice(null);
+  }
+
+  /* ---------- v29: Clear asks first, with a short summary ---------- */
+
+  var clearReal = false;
+
+  function discardEmptyDay() {
+    var had = null;
+    shifts.forEach(function (e) { if (e.date === state.day) had = e; });
+    if (had && !(had.done > 0)) { shifts = RS.remove(shifts, state.day); saveShifts(); renderHistory(); }
+    if (globalThis.RouteMap && RouteMap.discardToday) RouteMap.discardToday();
+  }
+
+  function openClear() {
+    var done = state.currentStop == null ? 0 : state.currentStop;
+    var ds = globalThis.RouteMap && RouteMap.dayStats ? RouteMap.dayStats() : null;
+    clearReal = done > 0 || Boolean(ds && ds.gpsStops > 0);
+    var sheet = els.clearSheet;
+    sheet.querySelector('.pad-title').textContent = clearReal ? 'End route' : 'End today';
+    sheet.setAttribute('aria-label', clearReal ? 'End route' : 'End today');
+    document.getElementById('clear-checks').hidden = !clearReal;
+    var inferred = inferredBreaks();
+    document.querySelectorAll('#clear-checks .cs-check').forEach(function (b, i) {
+      b.setAttribute('aria-pressed', inferred[i] ? 'true' : 'false');
+    });
+    var stats = document.getElementById('clear-stats');
+    stats.hidden = !clearReal;
+    stats.replaceChildren();
+    document.getElementById('clear-note').hidden = clearReal;
+    document.getElementById('clear-ok').textContent = clearReal ? 'Save and end' : 'End';
+    if (clearReal) {
+      var rows = [['Stops done', String(done)]];
+      if (ds && ds.pkgsPerHour != null) rows.push(['Pkgs / hr', ds.pkgsPerHour.toFixed(1)]);
+      if (ds && ds.stopsPerHour != null) rows.push(['Stops / hr', ds.stopsPerHour.toFixed(1)]);
+      var hrs = ds && ds.gpsStops > 0 && ds.hours > 0 ? ds.hours : state.shiftHours;
+      if (hrs) rows.push(['Shift', String(Math.round(hrs * 10) / 10) + ' h']);
+      rows.forEach(function (r) {
+        var row = el('div', 'cs-row');
+        row.appendChild(el('dt', null, r[0]));
+        row.appendChild(el('dd', null, r[1]));
+        stats.appendChild(row);
+      });
+    }
+    sheet.hidden = false;
+  }
+
+  function closeClear() { els.clearSheet.hidden = true; }
+
+  /* Break 1, Break 2, Lunch: taken if GPS found them or their planned time is over. The End sheet is the only place to change them. */
+  function inferredBreaks() {
+    var e = null;
+    shifts.forEach(function (x) { if (x.date === state.day) e = x; });
+    var b = e ? e.breaks : [];
+    var c15 = b.filter(function (x) { return x.type === 15; }).length;
+    var c30 = b.filter(function (x) { return x.type === 30; }).length;
+    var plan = getPlan();
+    var now = clockMinutes();
+    function over(i) { return Boolean(plan && plan.breaks[i] && now >= plan.breaks[i].atMinutes + plan.breaks[i].kindMin); }
+    return [c15 >= 1 || over(0), c15 >= 2 || over(1), c30 >= 1 || over(2)];
+  }
+
+  function checkedBreaks() {
+    return Array.prototype.map.call(document.querySelectorAll('#clear-checks .cs-check'), function (b) { return b.getAttribute('aria-pressed') === 'true'; });
+  }
+
+  /* The saved day keeps exactly the checked breaks: real GPS times when found, the planned time otherwise. */
+  function applyBreakChecks(checks) {
+    var e = null;
+    shifts.forEach(function (x) { if (x.date === state.day) e = x; });
+    if (!e) return;
+    var plan = getPlan();
+    var p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(state.day || '');
+    var base = p ? new Date(Number(p[1]), Number(p[2]) - 1, Number(p[3])).getTime() : null;
+    var f = e.breaks.filter(function (x) { return x.type === 15; });
+    var l = e.breaks.filter(function (x) { return x.type === 30; });
+    function planned(i) {
+      var b = plan && plan.breaks[i];
+      if (!b || base == null) return null;
+      var s = base + b.atMinutes * 60000;
+      return { type: i === 2 ? 30 : 15, start: s, end: s + b.kindMin * 60000 };
+    }
+    var out = [];
+    [f[0] || planned(0), f[1] || planned(1), l[0] || planned(2)].forEach(function (x, i) { if (checks[i] && x) out.push(x); });
+    e.breaks = RS.cleanBreaks(out);
+    saveShifts();
   }
 
   function el(tag, cls, text) {
@@ -1140,9 +1627,27 @@
       persist();
       renderMileage();
     });
-    els.clearDay.addEventListener('click', function () {
-      if (!window.confirm('Reset today\'s stops and breaks? Your Stats history is kept.')) return;
-      logToday();
+    els.clearDay.addEventListener('click', openClear);
+    document.getElementById('clear-cancel').addEventListener('click', closeClear);
+    document.getElementById('clear-ok').addEventListener('click', function () {
+      var real = clearReal;
+      var checks = checkedBreaks();
+      closeClear();
+      finishClear(real, checks);
+    });
+    document.querySelectorAll('#clear-checks .cs-check').forEach(function (b) {
+      b.addEventListener('click', function () { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'); });
+    });
+    els.clearSheet.addEventListener('click', function (ev) { if (ev.target === els.clearSheet) closeClear(); });
+    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && !els.clearSheet.hidden) closeClear(); });
+    els.resetForm.addEventListener('click', function () {
+      state.formUrl = DEFAULT_FORM_URL;
+      els.formUrl.value = DEFAULT_FORM_URL;
+      persist();
+      renderMileage();
+    });
+    function finishClear(real, checks) {
+      if (real) { logToday(); applyBreakChecks(checks); renderHistory(); } else discardEmptyDay();
       state.stops = null;
       state.startMinutes = null;
       state.currentStop = null;
@@ -1156,13 +1661,7 @@
       persist();
       renderAll();
       window.scrollTo(0, 0);
-    });
-    els.resetForm.addEventListener('click', function () {
-      state.formUrl = DEFAULT_FORM_URL;
-      els.formUrl.value = DEFAULT_FORM_URL;
-      persist();
-      renderMileage();
-    });
+    }
     els.sound.addEventListener('change', function () {
       state.sound = els.sound.checked;
       persist();
@@ -1245,6 +1744,7 @@
     bindAdjuster();
     bindStepper(els.inc, 1);
     bindPad();
+    bindBrk();
     els.loadBtn.addEventListener('click', onLoaded);
     els.setBtn.addEventListener('click', function () { if (globalThis.RouteBook) RouteBook.open('set'); });
     if (globalThis.RouteBook) RouteBook.onChange(function (open) {
@@ -1341,7 +1841,7 @@
           logToday();
           renderNow();
         },
-        onBreak: function (entry) { addBreakToHistory(shiftDateForLog(), entry); renderBreakLog(); },
+        onBreak: function (entry) { addBreakToHistory(shiftDateForLog(), entry); },
         onBreakRemoved: function (start) {
           var date = shiftDateForLog();
           shifts.forEach(function (e) { if (e.date === date) e.breaks = e.breaks.filter(function (b) { return b.start !== start; }); });
@@ -1358,7 +1858,6 @@
     RouteExtras.update(getPlan(), clockMinutes());
   }
 
-  bindBreakLog();
 
   function registerSw() {
     if (!('serviceWorker' in navigator)) return;

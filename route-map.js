@@ -40,9 +40,25 @@
       if (d && !d.v && Array.isArray(d.points)) raw[k] = { date: k, v: 2, points: d.points.filter(function (p) { return p && !p.s; }), stops: [], parks: [] };
     });
     dayKeyNow = RL.dayKey(Date.now());
+    var before = '';
+    try { before = localStorage.getItem(KEY) || ''; } catch (err) { before = ''; }
+    var kindsBefore = {};
+    Object.keys(raw).forEach(function (k) { kindsBefore[k] = breakKinds(raw[k]); });
     all = RL.tidyStore(raw, dayKeyNow);
     day = RL.cleanDay(all[dayKeyNow], dayKeyNow);
     all[dayKeyNow] = day;
+    /* v29: capped breaks and dropped test days change the store once; keep the old copy in case it's wanted */
+    try {
+      var changed = Object.keys(kindsBefore).some(function (k) { return k !== dayKeyNow && !all[k] || all[k] && kindsBefore[k] !== breakKinds(all[k]); });
+      if (before && changed) {
+        if (!localStorage.getItem(KEY + '.pre-v29')) localStorage.setItem(KEY + '.pre-v29', before);
+        localStorage.setItem(KEY, JSON.stringify(all));
+      }
+    } catch (err) { /* private mode or storage full: the repair still applies in memory */ }
+  }
+
+  function breakKinds(d) {
+    return ((d && d.parks) || []).map(function (p) { return p.kind; }).join(',');
   }
 
   function save(force) {
@@ -221,6 +237,8 @@
     return chk.hint;
   }
 
+  var noteText = '';
+
   function renderPill() {
     if (!els.pill) return;
     var st = pillState();
@@ -236,6 +254,8 @@
         paceTone = Math.abs(ot.delta) <= 2 ? 'onpace' : ot.delta > 0 ? 'ahead' : 'behind';
       }
     }
+    /* v29: Max Dryness says "Rain now, good time for Break 2" here (the count check still comes first) */
+    if (noteText && text !== 'Check count?') { text = noteText; paceTone = 'wx'; }
     if (els.pill.textContent !== text) els.pill.textContent = text;
     var tone = paceTone ? paceTone : !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : text === 'Check count?' ? 'check' : 'auto';
     els.pill.setAttribute('data-tone', tone);
@@ -747,6 +767,26 @@
     correct: correct,
     catchUp: catchUp,
     /* v21: what the main screen needs to project break stops: pace, and when today's breaks/lunch happened */
+    /* v29: what the Clear sheet shows, and whether today has any GPS stops at all */
+    setHint: function (t) { noteText = t || ''; if (inited) renderPill(); },
+    dayStats: function () {
+      if (!inited) return null;
+      var d = today();
+      var sum = RL.summary(d);
+      var done = shift.done != null && active() ? shift.done : sum.stops;
+      var rolling = num(d.loadedAt) ? RL.rollingSec(d, d.loadedAt, Date.now()) : sum.rollingSec;
+      var rt = RL.rates({ rollingSec: rolling, done: done, packages: shift.packages, totalStops: shift.totalStops });
+      return { gpsStops: d.stops.length, hours: sum.hours, stopsPerHour: rt.stopsPerHour, pkgsPerHour: rt.pkgsPerHour };
+    },
+    /* v29: Clear on a day with no stops: forget today's empty route instead of saving it */
+    discardToday: function () {
+      if (!inited || today().stops.length) return false;
+      day = RL.emptyDay(dayKeyNow);
+      all[dayKeyNow] = day;
+      save(true);
+      queueRender();
+      return true;
+    },
     paceInfo: function () {
       /* never touch storage before init has loaded it (a pre-init save would overwrite today's route) */
       if (!inited) return { pace: 25, loaded: false, breaks: [] };

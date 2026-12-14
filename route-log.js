@@ -103,6 +103,7 @@
         }
       });
     }
+    repairBreaks(d);
     if (raw.eng && typeof raw.eng === 'object') d.eng = raw.eng;
     /* v20 additions (absent in v19 days; filled in lazily) */
     if (Number.isInteger(raw.doneAtLoad) && raw.doneAtLoad >= 0) d.doneAtLoad = raw.doneAtLoad;
@@ -255,6 +256,72 @@
     return eng && eng.stop ? Math.max(0, Math.round((nowMs - eng.stop.arr) / 1000)) : 0;
   }
 
+  /* v29: a route day has at most 3 breaks: two 15m and one 30m lunch. Anything longer is a parked stop. */
+  var BREAK_MAX = { all: 3, break: 2, lunch: 1 };
+
+  function breakCounts(parks) {
+    var c = { all: 0, break: 0, lunch: 0 };
+    (parks || []).forEach(function (p) {
+      if (p.kind === 'break' || p.kind === 'lunch') { c.all += 1; c[p.kind] += 1; }
+    });
+    return c;
+  }
+
+  function breakRoom(parks, kind) {
+    var c = breakCounts(parks);
+    return c.all < BREAK_MAX.all && c[kind] < BREAK_MAX[kind];
+  }
+
+  /* Which of these (minutes, lunch?) stops are the real breaks: the longest 23+ min stop is lunch, then the two
+     closest to 15 min. Returns the kept indexes. */
+  function pickBreaks(items) {
+    var lunch = -1;
+    items.forEach(function (x, i) {
+      if (!x.lunch) return;
+      var big = x.min >= 23;
+      var cur = lunch < 0 ? null : items[lunch];
+      if (!cur || (big && !(cur.min >= 23)) || (big === (cur.min >= 23) && x.min > cur.min)) lunch = i;
+    });
+    var rest = [];
+    items.forEach(function (x, i) { if (i !== lunch) rest.push(i); });
+    rest.sort(function (a, b) { return Math.abs(items[a].min - 15) - Math.abs(items[b].min - 15) || a - b; });
+    return (lunch < 0 ? [] : [lunch]).concat(rest.slice(0, 2));
+  }
+
+  /* Days saved before v29 can hold many "breaks" (every 10+ min stop). Keeps the 3 most plausible and turns the
+     rest into parked stops (nothing is deleted). Returns true when it changed anything. */
+  function repairBreaks(day) {
+    var parks = day && day.parks;
+    if (!Array.isArray(parks)) return false;
+    var idx = [];
+    parks.forEach(function (p, i) { if (p.kind === 'break' || p.kind === 'lunch') idx.push(i); });
+    if (idx.length <= BREAK_MAX.all) return false;
+    var keep = pickBreaks(idx.map(function (i) { return { min: parks[i].dwell / 60, lunch: parks[i].kind === 'lunch' }; }));
+    var keepSet = {};
+    keep.forEach(function (k) { keepSet[idx[k]] = true; });
+    idx.forEach(function (i) { if (!keepSet[i]) parks[i].kind = 'park'; });
+    if (day.arch && day.sum) refreshBreakSum(day);
+    return true;
+  }
+
+  function refreshBreakSum(day) {
+    var s = day.sum;
+    var c = breakCounts(day.parks);
+    var sec = 0;
+    var lunch = null;
+    day.parks.forEach(function (p) {
+      if (p.kind === 'break' || p.kind === 'lunch') sec += p.dwell;
+      if (p.kind === 'lunch' && !lunch) lunch = p;
+    });
+    s.breaks = c.all;
+    s.breakSec = sec;
+    s.lunch = lunch ? { place: lunch.place, minutes: Math.round(lunch.dwell / 60) } : null;
+    if (typeof s.hours === 'number' && typeof s.stops === 'number') {
+      var work = Math.max(0, s.hours * 3600 - sec) / 3600;
+      s.stopsPerHour = work > 0.25 ? Math.round(s.stops / work * 10) / 10 : null;
+    }
+  }
+
   /*
    * Applies an engine event to the day. Returns the change for the app:
    * { deliveries: +1 / -1 / 0, breakEntry: { type: 15|30, start, end } | null, removedBreak }
@@ -282,11 +349,14 @@
       out.record = s;
       return out;
     }
-    var p = { kind: ev.kind, arr: rec.arr, dep: rec.dep, dwell: rec.dwell, lat: rec.lat, lon: rec.lon, place: '' };
-    if (ev.kind === 'lunch' || ev.kind === 'break') {
+    var kind = ev.kind;
+    /* v29: a 4th break (or a 2nd lunch) is just a parked stop */
+    if ((kind === 'lunch' || kind === 'break') && !breakRoom(day.parks, kind)) kind = 'park';
+    var p = { kind: kind, arr: rec.arr, dep: rec.dep, dwell: rec.dwell, lat: rec.lat, lon: rec.lon, place: '' };
+    if (kind === 'lunch' || kind === 'break') {
       var m = matchPlace(p, places, C.PLACE_M);
       if (m) p.place = String(m.name).slice(0, 60);
-      out.breakEntry = { type: ev.kind === 'lunch' ? 30 : 15, start: rec.arr, end: rec.dep };
+      out.breakEntry = { type: kind === 'lunch' ? 30 : 15, start: rec.arr, end: rec.dep };
     }
     day.parks.push(p);
     out.record = p;
@@ -490,7 +560,10 @@
       if (!d || typeof d !== 'object') return;
       if (k !== today) {
         d = d.arch ? d : archiveDay(cleanDay(d, k));
+        if (d.arch && Array.isArray(d.parks)) repairBreaks(d);
         var empty = !d.sum || (!d.sum.stops && !d.sum.miles && !d.parks.length);
+        /* v29: a day with no stops, no Done count and under a mile is a test at home, not a route */
+        if (!empty && !d.sum.stops && !(d.sum.done > 0) && d.sum.miles < 1) empty = true;
         if (empty) return;
       }
       out[k] = d;
@@ -808,6 +881,9 @@
     archiveDay: archiveDay,
     drawable: drawable,
     tidyStore: tidyStore,
+    repairBreaks: repairBreaks,
+    pickBreaks: pickBreaks,
+    breakRoom: breakRoom,
     worldPx: worldPx,
     fitView: fitView,
     toScreen: toScreen,

@@ -31,7 +31,49 @@
       out.push({ type: type, start: Math.round(b.start), end: Math.round(b.end) });
     });
     out.sort(function (a, b) { return a.start - b.start; });
-    return out.slice(0, 20);
+    /* v29: at most 3 breaks a day (two 15m and one 30m lunch). Extras from older versions are dropped. */
+    return out.length > MAX_BREAKS ? pickPlausible(out) : out;
+  }
+
+  var MAX_BREAKS = 3;
+
+  /* The 3 most plausible of many logged breaks: the longest 23+ min one is lunch, then the two closest to 15 min. */
+  function pickPlausible(list) {
+    var info = list.map(function (b, i) { return { b: b, i: i, m: (b.end - b.start) / 60000 }; });
+    var lunch = null;
+    info.forEach(function (x) {
+      if (!(x.m >= 23 || x.b.type === 30)) return;
+      if (!lunch || (x.m >= 23 && !(lunch.m >= 23)) || ((x.m >= 23) === (lunch.m >= 23) && x.m > lunch.m)) lunch = x;
+    });
+    var rest = info.filter(function (x) { return x !== lunch; });
+    rest.sort(function (a, b) { return Math.abs(a.m - 15) - Math.abs(b.m - 15) || a.i - b.i; });
+    var keep = (lunch ? [lunch] : []).concat(rest.slice(0, 2)).map(function (x) { return x.b; });
+    return keep.sort(function (a, b) { return a.start - b.start; });
+  }
+
+  /* Can this break be added to the day's list? Max 3: two 15m, one 30m lunch; the same break is never added twice. */
+  function canAddBreak(list, entry) {
+    var l = cleanBreaks(list);
+    if (l.length >= MAX_BREAKS) return false;
+    var same = l.filter(function (b) { return b.type === entry.type; }).length;
+    if (same >= (entry.type === 30 ? 1 : 2)) return false;
+    return !l.some(function (b) { return entry.start < b.end && entry.end > b.start; });
+  }
+
+  /* First day Done was tracked: older saved days have Done 0 even though they were real routes. */
+  var DONE_SINCE = '2026-12-13';
+
+  /* v29: drops saved days that were only a test (no stops done, no GPS stops), never today. Returns { list, purged }. */
+  function purgeEmpty(list, gpsStopsByDate, today) {
+    var by = gpsStopsByDate || {};
+    var purged = [];
+    var kept = sanitize(list).filter(function (e) {
+      var known = Object.prototype.hasOwnProperty.call(by, e.date);
+      var empty = e.date !== today && e.done === 0 && !(by[e.date] > 0) && (known || e.date >= DONE_SINCE);
+      if (empty) purged.push(e);
+      return !empty;
+    });
+    return { list: kept, purged: purged };
   }
 
   function breakMinutes(b) {
@@ -232,6 +274,8 @@
     chartModel: chartModel,
     chartSvg: chartSvg,
     cleanBreaks: cleanBreaks,
+    canAddBreak: canAddBreak,
+    purgeEmpty: purgeEmpty,
     breakSummary: breakSummary,
     breaksText: breaksText
   };

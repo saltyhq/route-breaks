@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v28/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v29/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -549,7 +549,7 @@ var icsPeak = plan.buildIcs(peak, { when: new Date(2026, 11, 5) });
 assert.match(icsPeak, /DTSTART:20261205T150000\r\nDTEND:20261205T153000/);
 assert.match(icsPeak, /DTSTART:20261205T103000\r\nDTEND:20261205T104500/);
 var htmlBL = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-assert.match(htmlBL, /id="break-log"/);
+assert.doesNotMatch(htmlBL, /id="break-log"/, "v29: breaks are edited only on the End sheet");
 assert.doesNotMatch(htmlBL, /7\.5|statute|Connecticut|31-51/i);
 
 
@@ -964,4 +964,92 @@ var RL = require('../route-log.js');
   var v21 = RL.cleanDay({ date: 'x', v: 2, loadedAt: L, stops: [], parks: [] }, 'x');
   assert.equal(v21.corrections, undefined);
 })();
+
+/* ---------- v29: 3 breaks a day, repair of old days, empty days ---------- */
+(function () {
+  var RL = require('../route-log.js');
+  var st = require('../stats.js');
+  var T0 = Date.UTC(2026, 11, 10, 15, 0);
+  function park(kind, min, dwellMin) { return { kind: kind, arr: T0 + min * 60000, dep: T0 + (min + dwellMin) * 60000, dwell: dwellMin * 60, lat: 41.5, lon: -73.0, place: '' }; }
+  function ev(kind, min, dwellMin) { var p = park(kind, min, dwellMin); return { type: kind, kind: kind, rec: { arr: p.arr, dep: p.dep, dwell: p.dwell, lat: 41.5, lon: -73.0 } }; }
+
+  /* live: break, break, break, lunch, lunch -> the 3rd break and 2nd lunch are parked stops, no break entry */
+  var d = RL.emptyDay('2026-12-10');
+  var entries = [];
+  [ev('break', 0, 15), ev('break', 60, 14), ev('break', 120, 16), ev('lunch', 180, 30), ev('lunch', 240, 32)].forEach(function (e) {
+    var ch = RL.applyEvent(d, e, []);
+    entries.push(ch.breakEntry);
+  });
+  assert.deepEqual(d.parks.map(function (p) { return p.kind; }), ['break', 'break', 'park', 'lunch', 'park']);
+  assert.deepEqual(entries.map(function (e) { return e ? e.type : null; }), [15, 15, null, 30, null]);
+  assert.equal(RL.summary(d).breaks, 3);
+
+  /* old days with 11 "breaks": keep lunch + the two closest to 15 min, nothing deleted */
+  var old = RL.emptyDay('2026-12-09');
+  var mins = [11, 12, 15, 19, 22, 13, 17, 10, 21, 14];
+  mins.forEach(function (m, i) { old.parks.push(park('break', i * 30, m)); });
+  old.parks.push(park('lunch', 400, 33));
+  var before = old.parks.length;
+  assert.equal(RL.repairBreaks(old), true);
+  assert.equal(old.parks.length, before, 'no stop is deleted');
+  var kept = old.parks.filter(function (p) { return p.kind !== 'park'; });
+  assert.equal(kept.length, 3);
+  assert.deepEqual(kept.map(function (p) { return Math.round(p.dwell / 60); }).sort(function (a, b) { return a - b; }), [14, 15, 33]);
+  assert.equal(RL.repairBreaks(old), false, 'repair is stable');
+  var arch = RL.archiveDay(RL.cleanDay(JSON.parse(JSON.stringify({ date: '2026-12-09', v: 2, loadedAt: T0, points: [], stops: [{ arr: T0, dep: T0 + 60000, lat: 41.5, lon: -73 }], parks: mins.map(function (m, i) { return park('break', i * 30, m); }).concat([park('lunch', 400, 33)]) })), '2026-12-09'));
+  assert.equal(arch.sum.breaks, 3);
+  assert.equal(arch.sum.lunch.minutes, 33);
+
+  /* store: repair archived days, drop tests at home, keep real days and today */
+  var live = { date: '2026-12-11', v: 2, loadedAt: T0, points: [], stops: [], parks: [] };
+  var store = {
+    '2026-12-08': JSON.parse(JSON.stringify(arch)),
+    '2026-12-09': RL.archiveDay(RL.cleanDay({ date: '2026-12-09', v: 2, loadedAt: T0, points: [], stops: [], parks: [park('lunch', 10, 31)] }, '2026-12-09')),
+    '2026-12-10': { date: '2026-12-10', v: 2, arch: 1, sum: Object.assign({}, arch.sum, { stops: 0, miles: 0.2, done: null, breaks: 0 }), path: [], stops: [], parks: [] },
+    '2026-12-11': live
+  };
+  store['2026-12-08'].sum.stops = 120;
+  /* a day with GPS stops, 11 breaks saved by v28 */
+  var many = RL.archiveDay(RL.emptyDay('2026-12-07'));
+  many.sum = Object.assign({}, arch.sum, { stops: 99, breaks: 11, breakSec: 6000, lunch: null });
+  many.parks = mins.map(function (m, i) { return park('break', i * 30, m); }).concat([park('lunch', 400, 33)]);
+  store['2026-12-07'] = many;
+  var tidy = RL.tidyStore(JSON.parse(JSON.stringify(store)), '2026-12-11');
+  assert.ok(!tidy['2026-12-10'], 'a day with no stops, no Done and under a mile is dropped');
+  assert.ok(tidy['2026-12-11'], 'today stays');
+  assert.ok(!tidy['2026-12-09'], 'a day with only a lunch-length stop at home and no deliveries is dropped');
+  assert.equal(tidy['2026-12-07'].sum.breaks, 3);
+  assert.equal(tidy['2026-12-07'].parks.length, 11, 'parks are kept, only re-labelled');
+  assert.equal(tidy['2026-12-07'].parks.filter(function (p) { return p.kind !== 'park'; }).length, 3);
+  assert.equal(tidy['2026-12-07'].sum.lunch.minutes, 33);
+
+  /* Stats: breaks list is capped at 3 and the average drops */
+  var b = [];
+  mins.concat([30]).forEach(function (m, i) { b.push({ type: m >= 23 ? 30 : 15, start: T0 + i * 3600000, end: T0 + i * 3600000 + m * 60000 }); });
+  var cb = st.cleanBreaks(b);
+  assert.equal(cb.length, 3);
+  assert.deepEqual(cb.map(function (x) { return x.type; }).sort(), [15, 15, 30]);
+  assert.deepEqual(st.cleanBreaks(b.slice(0, 2)).length, 2, 'two stay two');
+  var hist = st.sanitize([{ date: '2026-12-08', stops: 200, packages: 300, done: 180, breaks: b }, { date: '2026-12-09', stops: 200, packages: 300, done: 180, breaks: b.slice(0, 3) }]);
+  assert.equal(st.summarize(hist).avgBreaks, 3);
+  assert.equal(st.canAddBreak(cb, { type: 15, start: T0 + 99 * 3600000, end: T0 + 99 * 3600000 + 900000 }), false, 'a 4th break is refused');
+  assert.equal(st.canAddBreak(cb.slice(0, 1), { type: 15, start: cb[0].start + 60000, end: cb[0].end }), false, 'the same break twice is refused');
+  assert.equal(st.canAddBreak(cb.filter(function (x) { return x.type === 15; }), { type: 30, start: T0 + 8 * 3600000, end: T0 + 8 * 3600000 + 1800000 }), true, 'lunch has its own slot');
+  assert.equal(st.canAddBreak(cb.filter(function (x) { return x.type === 30; }), { type: 30, start: T0 + 9 * 3600000, end: T0 + 9 * 3600000 + 1800000 }), false, 'one lunch only');
+
+  /* empty days: zero Done and no GPS stops are purged (not today, not days with GPS stops, not before Done existed) */
+  var h = [
+    { date: '2026-12-10', stops: 200, packages: 300, done: 0, breaks: [], miles: null },
+    { date: '2026-12-11', stops: 200, packages: 300, done: 0, breaks: [] },
+    { date: '2026-12-12', stops: 200, packages: 300, done: 0, breaks: [] },
+    { date: '2026-12-13', stops: 200, packages: 300, done: 0, breaks: [] },
+    { date: '2026-12-14', stops: 200, packages: 300, done: 0, breaks: [] },
+    { date: '2026-12-15', stops: 200, packages: 300, done: 90, breaks: [] }
+  ];
+  var pe = st.purgeEmpty(h, { '2026-12-11': 0, '2026-12-12': 40 }, '2026-12-14');
+  assert.deepEqual(pe.list.map(function (e) { return e.date; }), ['2026-12-10', '2026-12-12', '2026-12-14', '2026-12-15']);
+  assert.deepEqual(pe.purged.map(function (e) { return e.date; }), ['2026-12-11', '2026-12-13']);
+})();
+
+require('./dry.test.js');
 console.log('all tests passed');

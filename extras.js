@@ -466,7 +466,11 @@
         var done = doneEl && doneEl.value !== '' ? Number(doneEl.value) || 0 : 0;
         if (target.phase === 'done' || (ev.kind === 'end' && plan.breaks.length && plan.breaks[plan.breaks.length - 1].atMinutes <= target.now)) text = 'All breaks done';
         else if (ev.kind === 'end') text = 'All breaks done';
-        else text = Math.max(0, ev.afterStop - done) + ' to Break ' + ev.index;
+        else {
+          /* the same stop target as the main screen (quarters, or the projection for Custom times) */
+          var goals = globalThis.RBBreakStops ? globalThis.RBBreakStops() : null;
+          text = Math.max(0, (goals && goals[ev.index - 1] != null ? goals[ev.index - 1] : ev.afterStop) - done) + ' to Break ' + ev.index;
+        }
       }
     } catch (err) { text = ''; }
     chip.textContent = text;
@@ -477,7 +481,10 @@
     var raw = null;
     try { raw = JSON.parse(localStorage.getItem('route-breaks.v1')); } catch (err) { raw = null; }
     if (!raw || raw.stops == null || raw.startMinutes == null) return null;
-    return { stops: raw.stops, startMinutes: raw.startMinutes, shiftHours: raw.shiftHours, firstStopOffsetMinutes: raw.delayMinutes };
+    return {
+      stops: raw.stops, startMinutes: raw.startMinutes, shiftHours: raw.shiftHours, firstStopOffsetMinutes: raw.delayMinutes,
+      breakTimes: BP.overrideTimes({ breakMode: raw.breakMode, breakTimes: raw.breakTimes }, '')
+    };
   }
 
   function chipMinutes() {
