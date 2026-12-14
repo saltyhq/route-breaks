@@ -1566,3 +1566,13 @@ input.stat-num.stat-mirrored { position: absolute; width: 1px; height: 1px; opac
 /* Weather strip: each reading keeps its own width and never spills over the next one or the map toggle. */
 .main-radar .rain { flex-wrap: wrap; row-gap: 2px; overflow: hidden; }
 .main-radar .rc { flex: 0 0 auto; min-width: max-content; }
+
+/* ============ v28: sideways shows the identical portrait layout, turned ============ */
+/* Undo the short-screen and wide-screen rules, which key off the sideways viewport, so sizes match portrait. */
+@media (orientation: landscape) and (max-height: 600px) {
+  html[data-side] .count { font-size: 112px; }
+  html[data-side] .count.is-wide { font-size: 80px; }
+  html[data-side] .when { font-size: 21px; }
+  html[data-side] .stat-num { font-size: 42px; height: 44px; line-height: 44px; }
+  html[data-side] .app { box-shadow: none; }
+}
