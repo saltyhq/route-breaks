@@ -247,6 +247,12 @@
   /* v21: break chips and To go follow the clock. A future break's stop is projected from the
    * current count and pace; a past break keeps the stop he was on when he took it. */
   var breakStopsMemo = { key: '', stops: null };
+  /* v24: break stop targets are fixed quarters of the load: 1/4, 2/4, 3/4 of total stops. */
+  function quarterBreakStops(plan) {
+    if (!plan) return null;
+    return [1, 2, 3].map(function (i) { return Math.min(plan.stops, Math.round(plan.stops * i / 4)); });
+  }
+
   function projectedBreakStops(plan, target) {
     if (!plan || !globalThis.RouteMap || !RouteMap.paceInfo) return null;
     if (globalThis.RouteLog && RouteLog.setRoutePlan) RouteLog.setRoutePlan(scheduleFor(plan));
@@ -336,7 +342,7 @@
 
     var event = target.event;
     var whenClock = BP.formatClock(event.atMinutes);
-    var proj = projectedBreakStops(plan, target);
+    var proj = quarterBreakStops(plan);
     var goal = event.kind === 'end' ? plan.stops : (proj ? proj[event.index - 1] : event.afterStop);
     if (target.phase === 'done') {
       els.kicker.textContent = 'Shift';
@@ -486,7 +492,7 @@
         li.appendChild(el);
       }
       line('break-time', clock.compact + ' ' + clock.suffix.toLowerCase().charAt(0) + 'm');
-      var ps = projectedBreakStops(plan, target);
+      var ps = quarterBreakStops(plan);
       line('break-stop', 'Stop ' + (ps ? ps[item.index - 1] : item.afterStop));
       els.breaks.appendChild(li);
     });
