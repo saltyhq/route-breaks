@@ -730,22 +730,15 @@
   /* ---------- v22: tap Done -> compact -/+ adjuster (auto-hides after 5 s idle or a tap elsewhere) ---------- */
   var adjuster = { timer: 0 };
   function placeAdjuster() {
-    var r = els.doneStat.getBoundingClientRect();
+    var r = window.RBSide.rect(els.doneStat);
     var s = els.stepper;
     var w = s.offsetWidth, h = s.offsetHeight;
-    var land = window.matchMedia('(orientation: landscape) and (min-width: 640px)').matches;
     var left, top;
-    if (land) {
-      /* inside the Done card, centred under the number */
-      left = r.left + (r.width - w) / 2;
-      top = r.bottom - h - 14;
-    } else {
-      left = r.right - w;
-      top = r.bottom + 6;
-    }
+    left = r.right - w;
+    top = r.bottom + 6;
     var safeR = 12, safeL = 12;
-    left = Math.max(safeL, Math.min(left, window.innerWidth - w - safeR));
-    top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
+    left = Math.max(safeL, Math.min(left, window.RBSide.w() - w - safeR));
+    top = Math.max(8, Math.min(top, window.RBSide.h() - h - 8));
     s.style.left = Math.round(left) + 'px';
     s.style.top = Math.round(top) + 'px';
   }
@@ -1191,8 +1184,7 @@
     [els.currentStop, els.left].forEach(function (input) {
       input.addEventListener('focus', function () { window.setTimeout(function () { input.select(); }, 0); });
     });
-    // Landscape is a locked Drive Mode: Left / Done are display-only there (no keyboard, no editing).
-    var driveMq = window.matchMedia('(orientation: landscape) and (min-width: 640px)');
+    // Left / Done are display-only (no keyboard, no editing).
     function syncDriveLock() {
       var on = true; /* Left / Done are display-only: GPS counts stops; corrections live in Settings */
       [els.currentStop, els.left].forEach(function (input) {
@@ -1209,9 +1201,6 @@
         }
       });
     }
-    if (driveMq.addEventListener) driveMq.addEventListener('change', syncDriveLock);
-    else if (driveMq.addListener) driveMq.addListener(syncDriveLock);
-    window.addEventListener('orientationchange', function () { window.setTimeout(syncDriveLock, 50); });
     syncDriveLock();
     [els.currentStop, els.left].forEach(function (input) {
       if (!input) return;

@@ -974,68 +974,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .dock { margin-top: 8px; }
 
 /* ---------- landscape (phone on a dash mount): two intentional columns ---------- */
-@media (orientation: landscape) and (min-width: 640px) {
-  .app {
-    --pad-l: max(12px, var(--safe-left));
-    --pad-r: max(12px, var(--safe-right));
-    max-width: 100%;
-    gap: 6px;
-    padding: 0 var(--pad-r) 8px var(--pad-l);
-  }
 
-  .top { margin: 0 calc(-1 * var(--pad-r)) 0 calc(-1 * var(--pad-l)); padding: 4px var(--pad-r) 4px var(--pad-l); min-height: 38px; }
-
-  .cols {
-    display: grid;
-    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-    gap: 14px;
-    align-items: start;
-    flex: 1;
-  }
-
-  .col-main, .col-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-
-  /* left: countdown, isolated − / +, break strip */
-  .now { padding: 6px 12px 10px 14px; border-radius: 18px; }
-  .kicker { font-size: 12px; }
-  .count { font-size: 76px; }
-  .count.is-wide { font-size: 60px; }
-  .unit { font-size: 12px; margin-top: 0; }
-  .when { font-size: 19px; margin-top: 2px; }
-  .stats { margin-top: 6px; gap: 8px; }
-  .stat { padding: 5px 12px 6px; }
-  .stat-num { height: 38px; font-size: 38px; line-height: 38px; }
-  .stat-sub { font-size: 12px; margin-top: 2px; }
-  .pace { margin-top: 6px; font-size: 14px; }
-  .stepper { margin-top: 8px; gap: 14px; }
-  .step { height: 62px; font-size: 38px; border-radius: 18px; }
-  .step-inc { font-size: 46px; }
-  .plan { margin-top: 0; }
-  .breaks { gap: 8px; }
-  .break { padding: 5px 4px 6px; }
-  .break-time { font-size: 17px; }
-  .break-stop { font-size: 14px; }
-  .end-row { margin-top: 4px; }
-
-  /* right: collapsible panels, then Reset / Van Mileage Form far from + / − */
-  .nearby { margin-top: 0; }
-  .near-list { max-height: 168px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-  .map { height: 118px; }
-  .map.is-windy { height: 160px; }
-  .settings { margin-bottom: 0; }
-
-  /* landscape: same stacked pair, a full-width footer below both columns */
-  .dock { margin: 4px 0 0; }
-  .dock .btn { width: min(100%, 480px); margin: 0 auto; }
-  .dock .btn { flex: 1; min-height: 52px; }
-  .clear-day { min-height: 52px; }
-}
-
-@media (orientation: landscape) and (min-width: 640px) and (max-height: 400px) {
-  .count { font-size: 64px; }
-  .step { height: 54px; }
-  .map { height: 100px; }
-}
 
 /* ============ Left / Done tracking, Packages field, Stats panel ============ */
 
@@ -1079,110 +1018,16 @@ input.stat-num:focus { outline: 2px solid var(--prime); outline-offset: 2px; bor
 .h-btn.h-del { min-width: 40px; color: var(--red); }
 .h-btn:active { filter: brightness(1.2); }
 
-@media (orientation: landscape) and (min-width: 640px) {
-  .stat { padding: 4px 10px 5px; }
-  .stat-num { font-size: 34px; height: 34px; line-height: 34px; margin: 1px 0 0; }
-  .stat-sub { font-size: 11px; margin-top: 1px; }
-  .stat-label { font-size: 10px; }
-  .sum-num { font-size: 20px; }
-}
 
 /* ============ landscape fit: everything on the right column in one 440px screen ============ */
 .more { display: contents; }
 .near-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (orientation: landscape) and (min-width: 640px) {
-  .more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .more > details { margin: 0; }
-  .more > details[open] { grid-column: 1 / -1; }
-  .near-toggle, .radar-head, .settings summary, .stats-panel summary { min-height: 46px; }
-  .map { height: 112px; }
-  .map.is-windy { height: 140px; }
-  .near-list { max-height: 118px; }
-  .col-side:has(> .nearby.is-open) .radar-body { display: none; }
-  .dock .btn, .clear-day { min-height: 48px; }
-}
 
 /* ============ v13: Reset + Van Mileage Form at the very end of the page, in normal flow ============ */
 .dock { position: static; bottom: auto; }
-@media (orientation: landscape) and (min-width: 640px) {
-  .dock { flex-direction: column; gap: 8px; }
-  .dock .btn { flex: none; width: min(100%, 480px); margin: 0 auto; }
-}
 
 /* ============ v14: landscape = locked Drive Mode ============ */
 /* Only: time to next break, stops left, stops done, and the big − / +. Nothing editable, no scroll. */
-@media (orientation: landscape) and (min-width: 640px) {
-  html, body { overflow: hidden; height: 100%; }
-  .app { height: 100dvh; min-height: 0; overflow: hidden; padding-top: max(6px, var(--safe-top)); padding-bottom: max(8px, var(--safe-bottom)); }
-  .top, .col-side, .plan, .dock, .when, .pace, .meta { display: none !important; }
-  .cols, .col-main { display: flex; flex: 1 1 auto; min-height: 0; }
-  .col-main { width: 100%; }
-  .alert { min-height: 40px; flex: none; }
-
-  .now {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 0.62fr);
-    column-gap: 18px;
-    row-gap: 0;
-    padding: 10px 16px 14px 20px;
-    border-radius: 22px;
-  }
-  .kicker { grid-column: 1; grid-row: 1; font-size: 22px; align-self: end; }
-  .count { grid-column: 1; grid-row: 2; align-self: center; font-size: 200px; line-height: 0.86; }
-  .count.is-wide { font-size: 132px; }
-  .unit { grid-column: 1; grid-row: 3; font-size: 22px; }
-
-  .stats {
-    grid-column: 2; grid-row: 1 / 4;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-    margin: 0;
-    align-self: stretch;
-    min-height: 0;
-  }
-  .stats > .stat:first-child { display: none; }
-  .stats .stat {
-    justify-content: center;
-    align-items: center;
-    padding: 10px 8px;
-    border-radius: 20px;
-  }
-  .stats .stat-label { font-size: 20px; letter-spacing: 0.14em; }
-  .stats .stat-num {
-    height: auto;
-    line-height: 1;
-    margin-top: 8px;
-    font-size: 104px;
-    text-align: center;
-    pointer-events: none;
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  .stats .stat-sub { display: none; }
-  .stats label.stat { cursor: default; pointer-events: none; }
-  /* use the full height: the − / + row grows into the space below */
-  .now { grid-template-rows: auto minmax(0, 1fr) auto minmax(96px, 0.8fr); }
-
-  .stepper {
-    grid-column: 1 / -1; grid-row: 4;
-    margin-top: 10px;
-    gap: 18px;
-    grid-template-columns: 1fr 1.6fr;
-    min-height: 0;
-  }
-  .step { height: 100%; min-height: 84px; font-size: 64px; border-radius: 24px; }
-  .step-inc { font-size: 80px; }
-}
-@media (orientation: landscape) and (min-width: 640px) and (max-height: 400px) {
-  .count { font-size: 160px; }
-  .count.is-wide { font-size: 110px; }
-  .stats .stat-num { font-size: 84px; }
-  .step { min-height: 70px; }
-}
 
 /* ============ v14: break logger (portrait) + breaks in Stats ============ */
 .break-log { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
@@ -1276,9 +1121,6 @@ html.near-lock body { position: fixed; left: 0; right: 0; width: 100%; }
 .near-hint.is-ready span { background: var(--prime); opacity: 1; }
 
 /* landscape Drive Mode: no drawer, no hint, ever */
-@media (orientation: landscape) and (min-width: 640px) {
-  .near-drawer, .near-backdrop, .near-hint { display: none !important; }
-}
 .near-drawer { touch-action: none; }
 .near-drawer .near-list { touch-action: pan-y; }
 
@@ -1352,20 +1194,6 @@ html.near-lock body { position: fixed; left: 0; right: 0; width: 100%; }
 .near-drawer .near-top { padding-top: 34px; }
 .near-drawer.is-drawer-open .near-top { padding-top: 0; }
 
-@media (orientation: landscape) and (min-width: 640px) {
-  .near-drawer, .near-backdrop { display: flex !important; }
-  .near-backdrop { display: none !important; }
-  .near-drawer { padding-top: 6px; padding-bottom: 4px; }
-  .near-drawer .near-top { padding-top: 0; min-height: 40px; }
-  .near-drawer .near-list {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    column-gap: 14px;
-    align-content: start;
-  }
-  .near-drawer .place, .near-drawer .place-row { min-height: 46px; }
-  .near-grab { height: 22px; }
-}
 
 
 /* ============ v18: Route card (portrait only; Drive Mode hides the side column) ============ */
@@ -1422,7 +1250,6 @@ html.near-lock body { position: fixed; left: 0; right: 0; width: 100%; }
 .rt-btn.rt-clear { flex: 0 0 auto; background: transparent; color: var(--prime); }
 .rt-btn.rt-save { flex: none; min-height: 40px; }
 .rt-status { margin: 6px 2px 0; min-height: 1em; font-size: 13px; line-height: 1.35; color: var(--accent); }
-@media (orientation: landscape) and (min-width: 640px) { .route-panel { display: none; } }
 
 
 /* ============ v19: three surfaces — Route (main), Nearby (pull down), Logbook & Settings (swipe right) ============ */
@@ -1573,44 +1400,17 @@ html.book-open .book { transform: none; visibility: visible; transition: transfo
 .book .dock .btn { width: 100%; margin: 0; flex: none; min-height: 54px; }
 
 /* ---- landscape stays the locked Drive Mode ---- */
-@media (orientation: landscape) and (min-width: 640px) {
-  .book, .book-btn, .auto-pill, #set-btn { display: none !important; }
-  .now .load-btn { min-height: 56px; margin-top: 10px; }
-}
 
 html { overscroll-behavior: none; }
 
 /* v19 Drive Mode: no − / +; the countdown and Left / Done fill the screen */
-@media (orientation: landscape) and (min-width: 640px) {
-  .now { grid-template-rows: auto minmax(0, 1fr) auto auto; padding: 14px 18px 18px 22px; }
-  .now .stats { grid-row: 1 / 4; }
-  .now .load-btn { grid-column: 1 / -1; grid-row: 4; }
-  .count { font-size: 230px; }
-  .count.is-wide { font-size: 150px; }
-  .stats .stat-num { font-size: 132px; }
-}
-@media (orientation: landscape) and (min-width: 640px) and (max-height: 400px) {
-  .count { font-size: 180px; }
-  .stats .stat-num { font-size: 104px; }
-}
 /* portrait main: a touch more air, centred in the space */
-@media not ((orientation: landscape) and (min-width: 640px)) {
-  .col-main { display: flex; flex-direction: column; gap: 12px; }
-  .app { gap: 12px; }
-  .count { font-size: 112px; }
-}
+.col-main { display: flex; flex-direction: column; gap: 12px; }
+.app { gap: 12px; }
+.count { font-size: 112px; }
 
 
-@media (orientation: landscape) and (min-width: 640px) {
-  .now { min-height: calc(100vh - 16px - max(6px, var(--safe-top)) - max(8px, var(--safe-bottom))); }
-  .app:has(.alert:not([hidden])) .now { min-height: calc(100vh - 66px - max(6px, var(--safe-top)) - max(8px, var(--safe-bottom))); }
-  .count { font-size: 210px; }
-  .stats .stat-num { font-size: 112px; }
-}
-@media (orientation: landscape) and (min-width: 640px) and (max-height: 400px) {
-  .count { font-size: 170px; }
-  .stats .stat-num { font-size: 92px; }
-}
+
 
 
 /* ============ v20: count correction on Done, number pad, estimated stops, rates ============ */
@@ -1644,19 +1444,6 @@ html { overscroll-behavior: none; }
 .pad-keys button:active { background: var(--line); }
 .pad-keys .pad-ok { background: var(--prime); color: var(--on-prime); font-size: 22px; font-weight: 800; }
 .pad-cancel { height: 48px; border: 0; background: transparent; color: var(--prime); font-size: 17px; font-weight: 700; }
-@media (orientation: landscape) and (min-width: 640px) {
-  .adj-main, .app.is-stopped .adj-main:not([hidden]) { display: none !important; }
-  .stats label.stat#done-stat { pointer-events: auto; cursor: pointer; }
-  .pad { place-items: center; }
-  .pad-sheet {
-    width: min(92vw, 720px); border-radius: 24px; padding: 14px 18px;
-    grid-template-columns: 1fr 1.4fr; grid-template-rows: auto auto auto 1fr; column-gap: 18px; align-items: center;
-  }
-  .pad-title, .pad-num, .pad-of, .pad-cancel { grid-column: 1; }
-  .pad-keys { grid-column: 2; grid-row: 1 / 5; }
-  .pad-keys button { height: min(76px, calc((100vh - 70px) / 4 - 8px)); }
-  .pad-num { font-size: 96px; }
-}
 
 .rt-detail { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .rt-unstop { color: var(--faint); font-size: 14px; font-weight: 650; }
@@ -1674,38 +1461,24 @@ html { overscroll-behavior: none; }
 .foot-acts .text-btn { white-space: nowrap; margin: 0; }
 
 /* ============ v21: radar at the bottom of the portrait main screen; smaller, inset landscape numbers ============ */
-@media not ((orientation: landscape) and (min-width: 640px)) {
-  html, body { height: 100%; overflow: hidden; }
-  .app { height: 100dvh; min-height: 0; overflow: hidden; }
-  .cols, .col-main { flex: 1 1 auto; min-height: 0; }
-  .main-radar {
-    flex: 1 1 auto; min-height: 0; margin: 0;
-    display: flex; flex-direction: column; overflow: hidden;
-  }
-  .main-radar .radar-top {
-    flex: none; display: flex; align-items: center; gap: 10px;
-    padding: 8px 10px 6px; min-height: 0;
-  }
-  .main-radar .rain { flex: 1 1 auto; justify-content: flex-start; gap: 4px; }
-  .main-radar .rc { flex: 1 1 0; min-width: 0; padding: 4px 2px; }
-  .main-radar .radar-mode { flex: none; }
-  .main-radar .radar-mode button { padding: 6px 10px; font-size: 13px; }
-  .main-radar .radar-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-  .main-radar .map, .main-radar .map.is-windy { flex: 1 1 auto; height: auto; min-height: 0; }
+html, body { height: 100%; overflow: hidden; }
+.app { height: 100dvh; min-height: 0; overflow: hidden; }
+.cols, .col-main { flex: 1 1 auto; min-height: 0; }
+.main-radar {
+  flex: 1 1 auto; min-height: 0; margin: 0;
+  display: flex; flex-direction: column; overflow: hidden;
 }
-@media (orientation: landscape) and (min-width: 640px) {
-  .main-radar { display: none !important; }
-  /* keep clear of the Dynamic Island / sensor housing and the edge pill in both landscape orientations */
-  .app {
-    --pad-l: calc(var(--safe-left) + 16px);
-    --pad-r: calc(var(--safe-right) + 16px);
-  }
-  .count, .now .count { font-size: min(150px, 34vh); }
-  .count.is-wide, .now .count.is-wide { font-size: min(104px, 24vh); }
-  .stats .stat-num, .now .stats .stat-num { font-size: min(78px, 18vh); }
-  .stats .stat { min-width: 0; overflow: hidden; }
-  .stats .stat-num { max-width: 100%; }
+.main-radar .radar-top {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px 6px; min-height: 0;
 }
+.main-radar .rain { flex: 1 1 auto; justify-content: flex-start; gap: 4px; }
+.main-radar .rc { flex: 1 1 0; min-width: 0; padding: 4px 2px; }
+.main-radar .radar-mode { flex: none; }
+.main-radar .radar-mode button { padding: 6px 10px; font-size: 13px; }
+.main-radar .radar-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.main-radar .map, .main-radar .map.is-windy { flex: 1 1 auto; height: auto; min-height: 0; }
+
 /* v21: ahead / behind in the status pill — blue when ahead, muted slate when behind, no red/orange */
 .auto-pill[data-tone="ahead"] { color: var(--prime); border-color: color-mix(in srgb, var(--prime) 35%, transparent); }
 .auto-pill[data-tone="ahead"]::before { background: var(--prime); }
@@ -1729,13 +1502,48 @@ body #stepper.adj-main.is-open { display: flex !important;
   box-shadow: 0 8px 24px rgba(8, 14, 22, 0.22);
 }
 .adj-main.is-open .adj-btn { flex: none; width: 76px; height: 56px; border-radius: 14px; font-size: 32px; background: var(--card2); color: var(--prime); }
-@media (orientation: landscape) and (min-width: 640px) {
-  .adj-main, .app.is-stopped .adj-main:not([hidden]) { display: none !important; }
-  body #stepper.adj-main.is-open { display: flex !important; }
-  .adj-main.is-open .adj-btn { width: 84px; height: 54px; font-size: 32px; }
-}
 .tl-row.is-fix .tl-val { color: var(--faint); font-weight: 700; }
 .tl-row.is-fix { cursor: default; }
 
 /* v25: tiny version label, Settings only */
 .app-version { margin: 10px 0 0; text-align: center; font-size: 11px; font-weight: 650; color: var(--faint); letter-spacing: 0.04em; }
+
+/* ============ v26: portrait only ============ */
+/* iOS Home Screen apps ignore the manifest orientation lock, so when a phone-sized screen is sideways the
+   whole page is turned 90 degrees to stay aligned with the phone: the portrait layout, upright relative to
+   the phone, with no landscape layout. data-side is set by the inline script in <head>. */
+@media (orientation: landscape) and (max-height: 600px) {
+  html[data-side] { overflow: hidden; }
+  html[data-side] body {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vh;
+    width: 100dvh;
+    height: 100vw;
+    height: 100dvw;
+    max-width: none;
+    overflow: hidden;
+    transform-origin: 0 0;
+  }
+  /* phone turned clockwise: the phone's top edge is on the right of the screen */
+  html[data-side="cw"] body { transform: rotate(90deg) translateY(-100%); }
+  html[data-side="cw"] {
+    --safe-top: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-left, 0px);
+    --safe-left: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-bottom, 0px);
+  }
+  /* phone turned counter-clockwise: the phone's top edge is on the left of the screen */
+  html[data-side="ccw"] body { transform: rotate(-90deg) translateX(-100%); }
+  html[data-side="ccw"] {
+    --safe-top: env(safe-area-inset-left, 0px);
+    --safe-bottom: env(safe-area-inset-right, 0px);
+    --safe-left: env(safe-area-inset-bottom, 0px);
+    --safe-right: env(safe-area-inset-top, 0px);
+  }
+  /* viewport units follow the screen, so size to the turned page instead */
+  html[data-side] .app { height: 100%; }
+  html[data-side] .near-drawer { height: 100%; }
+  html[data-side] .near-drawer .near-list { max-height: min(56%, 520px); }
+}

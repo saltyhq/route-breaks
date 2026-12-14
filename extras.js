@@ -218,9 +218,6 @@
   /* The Nearby drawer: hidden above the top edge; pulled down from the top of the page in portrait. */
   var drawer = { open: false, drag: false };
 
-  function isDriveMode() {
-    return window.matchMedia('(orientation: landscape) and (min-width: 640px)').matches;
-  }
 
   function setNearOpen(open, auto) {
     if (open && !near.open) {
@@ -285,9 +282,8 @@
     loadNearby(true);
   }
 
-  /* Deliberate pull: about 1.5 inches (230 CSS px) in portrait; less on a short landscape screen. */
+  /* Deliberate pull: about 1.5 inches (230 CSS px). */
   function pullThreshold() {
-    if (isDriveMode()) return Math.min(230, Math.round(window.innerHeight * 0.42));
     return 230;
   }
 
@@ -311,7 +307,7 @@
 
   function setReveal(px) {
     var panel = nearEls.panel;
-    var h = window.innerHeight;
+    var h = window.RBSide.h();
     panel.style.clipPath = 'inset(0 0 ' + Math.max(0, h - px) + 'px 0)';
   }
   var SWIPE_CLOSE_PX = 50;
@@ -350,13 +346,15 @@
       if (drawer.open || ev.touches.length !== 1) return;
       if (window.scrollY > 2) return;
       if (document.documentElement.classList.contains('book-open')) return;
-      pull = { y: ev.touches[0].clientY, x: ev.touches[0].clientX, active: false };
+      var t0 = window.RBSide.touch(ev.touches[0]);
+      pull = { y: t0.y, x: t0.x, active: false };
     }, { passive: true });
 
     document.addEventListener('touchmove', function (ev) {
       if (!pull || ev.touches.length !== 1) return;
-      var dy = ev.touches[0].clientY - pull.y;
-      var dx = ev.touches[0].clientX - pull.x;
+      var tm = window.RBSide.touch(ev.touches[0]);
+      var dy = tm.y - pull.y;
+      var dx = tm.x - pull.x;
       if (!pull.active) {
         if (document.documentElement.classList.contains('h-swipe')) { pull = null; return; }
         if (dy < 6 || Math.abs(dx) > Math.abs(dy)) { if (dy < -4) pull = null; return; }
@@ -371,7 +369,7 @@
       var th = pullThreshold();
       var prog = Math.min(1, pull.dy / th);
       /* the reveal follows the finger down the screen; past the threshold it covers everything */
-      var reveal = Math.min(window.innerHeight, (pull.dy / th) * window.innerHeight);
+      var reveal = Math.min(window.RBSide.h(), (pull.dy / th) * window.RBSide.h());
       setReveal(reveal);
       pull.prog = prog;
       setSpin(prog, false);
@@ -408,13 +406,15 @@
       if (!drawer.open || ev.touches.length !== 1) return;
       var t = ev.touches[0];
       var inList = nearEls.list.contains(ev.target);
-      swipe = { y: t.clientY, x: t.clientX, inList: inList, listTop: nearEls.list.scrollTop, lock: null };
+      var ts = window.RBSide.touch(t);
+      swipe = { y: ts.y, x: ts.x, inList: inList, listTop: nearEls.list.scrollTop, lock: null };
     }, { passive: true });
 
     panel.addEventListener('touchmove', function (ev) {
       if (!swipe || ev.touches.length !== 1) return;
-      var dy = ev.touches[0].clientY - swipe.y;
-      var dx = ev.touches[0].clientX - swipe.x;
+      var tw = window.RBSide.touch(ev.touches[0]);
+      var dy = tw.y - swipe.y;
+      var dx = tw.x - swipe.x;
       if (swipe.lock == null) {
         if (Math.abs(dy) < 6 && Math.abs(dx) < 6) return;
         if (Math.abs(dx) > Math.abs(dy)) { swipe.lock = 'none'; return; }
@@ -427,7 +427,7 @@
       if (swipe.lock !== 'close') return;
       if (ev.cancelable) ev.preventDefault();
       swipe.dy = dy;
-      setReveal(Math.max(0, window.innerHeight + dy));
+      setReveal(Math.max(0, window.RBSide.h() + dy));
     }, { passive: false });
 
     function endSwipe() {
@@ -447,10 +447,7 @@
     var grab = $('near-grab');
     if (grab) grab.addEventListener('click', function () { if (drawer.open) setNearOpen(false, false); });
     document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && drawer.open) setNearOpen(false, false); });
-    var dm = window.matchMedia('(orientation: landscape) and (min-width: 640px)');
-    var onTurn = function () { pull = null; };
-    if (dm.addEventListener) dm.addEventListener('change', onTurn);
-    else if (dm.addListener) dm.addListener(onTurn);
+    window.addEventListener('rb-side', function () { pull = null; });
   }
 
   var MENU_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v6a2.5 2.5 0 0 0 5 0V3"/><path d="M7.5 3v18"/><path d="M17.5 3c-1.7 1.2-2.5 3.4-2.5 6 0 2 1 3.2 2.5 3.5V21"/><path d="M17.5 3v18"/></svg>';

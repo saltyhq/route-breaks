@@ -463,8 +463,11 @@ assert.match(htmlNow, /data-cat="food"/);
 assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
-assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v25/);
+/* v26: portrait only - no landscape layout left */
+assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
+assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
+assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v26/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
