@@ -1547,3 +1547,22 @@ body #stepper.adj-main.is-open { display: flex !important;
   html[data-side] .near-drawer { height: 100%; }
   html[data-side] .near-drawer .near-list { max-height: min(56%, 520px); }
 }
+
+/* ============ v27 ============ */
+/* Sideways: always turn the page so the top of the app (countdown) is on the RIGHT side of the screen. */
+@media (orientation: landscape) and (max-height: 600px) {
+  html[data-side] body { transform: rotate(90deg) translateY(-100%); }
+  html[data-side] {
+    --safe-top: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-left, 0px);
+    --safe-left: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-bottom, 0px);
+  }
+}
+/* Left / Done numbers drawn as text, so a turned page can't clip them (iOS clips <input> text under transforms). */
+.stat-num.stat-mirror { display: block; white-space: nowrap; overflow: visible; }
+input.stat-num.stat-mirrored { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; margin: 0; }
+.stat { position: relative; }
+/* Weather strip: each reading keeps its own width and never spills over the next one or the map toggle. */
+.main-radar .rain { flex-wrap: wrap; row-gap: 2px; overflow: hidden; }
+.main-radar .rc { flex: 0 0 auto; min-width: max-content; }

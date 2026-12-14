@@ -82,6 +82,24 @@
   applyTheme();
   startExtras();
   armClock();
+  /* v27: iOS clips the text inside <input>s when the page is turned sideways. Show the same number in a
+     plain <span> next to each display-only input and hide the input's own text. */
+  (function mirrorStatInputs() {
+    [els.currentStop, els.left].forEach(function (input) {
+      if (!input) return;
+      var span = input.nextElementSibling;
+      if (!span || !span.classList.contains('stat-mirror')) return;
+      var desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      function paint() { span.textContent = desc.get.call(input) || input.getAttribute('placeholder') || ''; }
+      Object.defineProperty(input, 'value', {
+        configurable: true,
+        get: function () { return desc.get.call(input); },
+        set: function (v) { desc.set.call(input, v); paint(); }
+      });
+      input.classList.add('stat-mirrored');
+      paint();
+    });
+  })();
   registerSw();
   if (state.wake) acquireWake();
 
