@@ -74,6 +74,7 @@
     loadedAt: document.getElementById('loaded-at')
   };
 
+  rollDay();
   applyQuery();
   fillFormFromState();
   renderAll();
@@ -248,6 +249,7 @@
   var breakStopsMemo = { key: '', stops: null };
   function projectedBreakStops(plan, target) {
     if (!plan || !globalThis.RouteMap || !RouteMap.paceInfo) return null;
+    if (globalThis.RouteLog && RouteLog.setRoutePlan) RouteLog.setRoutePlan(scheduleFor(plan));
     var info;
     try { info = RouteMap.paceInfo(); } catch (err) { return null; }
     var d0 = RouteMap.snapshot();
@@ -256,6 +258,7 @@
     var nowMin = target && target.now != null ? target.now : clockMinutes();
     var midnight = new Date(); midnight.setHours(0, 0, 0, 0);
     var pace = info.pace || 25;
+    var fromMin = Math.max(nowMin, deliveryStartMinutes(plan));
     var taken = (info.breaks || []).map(function (b) {
       var d = new Date(b.arr);
       return { kind: b.kind, min: d.getHours() * 60 + d.getMinutes() + (d < midnight ? -1440 : 0), done: b.done };
@@ -266,8 +269,8 @@
       var nextAt = i < 2 ? plan.breaks[i + 1].atMinutes : plan.endMinutes;
       if (b.atMinutes > nowMin) {
         /* future: count + pace x rolling minutes until then (skip planned breaks in between) */
-        var mins = b.atMinutes - nowMin;
-        plan.breaks.forEach(function (o) { if (o.atMinutes > nowMin && o.atMinutes < b.atMinutes) mins -= o.kindMin; });
+        var mins = b.atMinutes - fromMin;
+        plan.breaks.forEach(function (o) { if (o.atMinutes > fromMin && o.atMinutes < b.atMinutes) mins -= o.kindMin; });
         var est = done + Math.round(pace * Math.max(0, mins) / 60);
         out.push(Math.max(done, Math.min(plan.stops, est), i > 0 ? out[i - 1] : 0));
         return;
@@ -288,6 +291,19 @@
       }
     });
     return out;
+  }
+
+  /* v23: a new workday starts fresh. Yesterday's Done/Packages loaded never carry into today;
+   * yesterday's route is archived by the route store and its Stats entry was saved as it went. */
+  function rollDay() {
+    var today = localDay(new Date());
+    if (!state.day || state.day === today) return false;
+    logToday();
+    state.currentStop = null;
+    state.loadedAt = null;
+    state.day = today;
+    persist();
+    return true;
   }
 
   function renderNow() {
@@ -360,15 +376,29 @@
     return Boolean(state.loadedAt) && localDay(new Date(state.loadedAt)) === localDay(new Date());
   }
 
-  /* v21: shift end + scheduled breaks as timestamps today, for the ahead/behind count */
+  /* v21/v23: shift end + scheduled breaks as timestamps today, for the ahead/behind count.
+   * Before Packages loaded, assume loading ends at Start + first-stop delay (45 min by default). */
   function scheduleFor(plan) {
     if (!plan) return null;
     var mid = new Date(); mid.setHours(0, 0, 0, 0);
     var t0 = mid.getTime();
+    var delay = Number.isInteger(state.delayMinutes) ? state.delayMinutes : 45;
     return {
       endMs: t0 + plan.endMinutes * 60000,
+      assumedLoadMs: t0 + (plan.startMinutes + delay) * 60000,
+      stops: plan.stops,
       breaks: plan.breaks.map(function (b) { return { start: t0 + b.atMinutes * 60000, min: b.kindMin }; })
     };
+  }
+
+  /* v23: delivery time starts at Packages loaded (assumed Start + delay before the tap). */
+  function deliveryStartMinutes(plan) {
+    if (loadedToday()) {
+      var d = new Date(state.loadedAt);
+      return d.getHours() * 60 + d.getMinutes();
+    }
+    var delay = Number.isInteger(state.delayMinutes) ? state.delayMinutes : 45;
+    return plan.startMinutes + delay;
   }
 
   function renderTracking(plan) {
@@ -1213,6 +1243,7 @@
     window.addEventListener('offline', renderNet);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
+      rollDay();
       renderNow();
       renderPlan();
       applyTheme();
@@ -1220,6 +1251,7 @@
       if (state.wake) acquireWake();
     });
     window.addEventListener('pageshow', function () {
+      rollDay();
       renderNow();
       renderPlan();
       applyTheme();
@@ -1233,6 +1265,7 @@
   function armClock() {
     var delay = 60000 - (Date.now() % 60000) + 40;
     window.setTimeout(function () {
+      rollDay();
       renderNow();
       renderPlan();
       applyTheme();

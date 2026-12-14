@@ -561,25 +561,41 @@
    * toward what he actually did as rolling hours accumulate (full trust after 2 h).
    */
   function learnPace(day, now) {
-    if (!num(day.loadedAt)) return { pace: PACE.PRIOR, observed: null, weight: 0, cut: null };
+    if (!num(day.loadedAt)) return { pace: plannedPace(day, now), observed: null, weight: 0, cut: null };
     var cut = Math.max(day.loadedAt, now - PACE.LAG_MS);
     var hrs = rollingSec(day, day.loadedAt, cut) / 3600;
     var stops = doneAt(day, cut) - baseDone(day);
-    if (hrs < 0.1) return { pace: PACE.PRIOR, observed: null, weight: 0, cut: cut };
+    var priorL = plannedPace(day, now);
+    if (hrs < 0.1) return { pace: priorL, observed: null, weight: 0, cut: cut };
     var obs = stops / hrs;
     var w = Math.min(1, hrs / PACE.FULL_TRUST_H);
-    return { pace: Math.round(clampPace(PACE.PRIOR * (1 - w) + clampPace(obs) * w) * 10) / 10, observed: Math.round(obs * 10) / 10, weight: Math.round(w * 100) / 100, cut: cut };
+    return { pace: Math.round(clampPace(priorL * (1 - w) + clampPace(obs) * w) * 10) / 10, observed: Math.round(obs * 10) / 10, weight: Math.round(w * 100) / 100, cut: cut };
   }
 
   /* v21: pace over the whole rolling day so far (prior 25 blended in, clamped 15-40). Used to
    * project which stop he'll reach at an upcoming break time. */
+  /* v23: the route's own pace: total stops / delivery hours from Packages loaded (or assumed) to shift end,
+   * excluding scheduled breaks (actual once taken). Clamped 15-40. */
+  var routePlan = null;
+  function setRoutePlan(o) { routePlan = o || null; }
+  function plannedPace(day, now) {
+    var o = routePlan;
+    if (!o || !(o.stops > 0) || !num(o.endMs)) return PACE.PRIOR;
+    var start = day && num(day.loadedAt) ? day.loadedAt : o.assumedLoadMs;
+    if (!num(start) || o.endMs <= start) return PACE.PRIOR;
+    var iv = breakIntervals({ breaks: o.breaks, parks: day ? day.parks : [] });
+    var hrs = rollingBetween(iv, start, o.endMs) / 3600000;
+    if (hrs < 0.5) return PACE.PRIOR;
+    return Math.round(clampPace(o.stops / hrs) * 10) / 10;
+  }
+
   function currentPace(day, now) {
-    if (!day || !num(day.loadedAt)) return PACE.PRIOR;
+    if (!day || !num(day.loadedAt)) return plannedPace(day, now);
     var hrs = rollingSec(day, day.loadedAt, now) / 3600;
-    if (hrs < 0.1) return PACE.PRIOR;
+    if (hrs < 0.1) return plannedPace(day, now);
     var obs = (doneAt(day, now) - baseDone(day)) / hrs;
     var w = Math.min(1, hrs / PACE.FULL_TRUST_H);
-    return Math.round(clampPace(PACE.PRIOR * (1 - w) + clampPace(obs) * w) * 10) / 10;
+    return Math.round(clampPace(plannedPace(day, now) * (1 - w) + clampPace(obs) * w) * 10) / 10;
   }
 
   /* v21: on-track count at now.
@@ -801,6 +817,8 @@
     logDone: logDone,
     learnPace: learnPace,
     currentPace: currentPace,
+    plannedPace: plannedPace,
+    setRoutePlan: setRoutePlan,
     onTrack: onTrack,
     expectedDone: expectedDone,
     countCheck: countCheck,

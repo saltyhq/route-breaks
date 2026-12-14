@@ -77,6 +77,7 @@
   function active() { return RL.trackingActive(shift, Date.now()); }
 
   function setShift(s) {
+    if (s.sched) RL.setRoutePlan(s.sched);
     shift = {
       startSet: Boolean(s.startSet), loadedAt: typeof s.loadedAt === 'number' ? s.loadedAt : null,
       done: Number.isInteger(s.done) ? s.done : 0,
