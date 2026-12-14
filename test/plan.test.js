@@ -464,7 +464,7 @@ assert.doesNotMatch(htmlNow, /data-cat="(deli|pizza)"/);
 assert.ok(htmlNow.indexOf('id="radar-btn"') < htmlNow.indexOf('id="rain"') && htmlNow.indexOf('id="rain"') < htmlNow.indexOf('id="map"'));
 assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /#FF9900|#B35C00/i);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /@media \(orientation: landscape\) and \(min-width: 640px\)/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v24/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v25/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */

@@ -1736,3 +1736,6 @@ body #stepper.adj-main.is-open { display: flex !important;
 }
 .tl-row.is-fix .tl-val { color: var(--faint); font-weight: 700; }
 .tl-row.is-fix { cursor: default; }
+
+/* v25: tiny version label, Settings only */
+.app-version { margin: 10px 0 0; text-align: center; font-size: 11px; font-weight: 650; color: var(--faint); letter-spacing: 0.04em; }

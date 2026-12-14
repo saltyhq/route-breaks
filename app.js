@@ -1355,9 +1355,29 @@
 
   function registerSw() {
     if (!('serviceWorker' in navigator)) return;
+    var hadController = Boolean(navigator.serviceWorker.controller);
+    var reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      /* a new version took over: reload once to run it (never loop) */
+      if (!hadController || reloaded) return;
+      try {
+        if (sessionStorage.getItem('route-breaks.swReload') === '1') return;
+        sessionStorage.setItem('route-breaks.swReload', '1');
+      } catch (err) { /* ignore */ }
+      reloaded = true;
+      window.location.reload();
+    });
+    var reg = null;
+    function check() { if (reg) { try { reg.update().catch(function () {}); } catch (err) { /* ignore */ } } }
     var options = { scope: './', updateViaCache: 'none' };
     navigator.serviceWorker.register('./sw.js', options).catch(function () {
-      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(function () {});
-    });
+      return navigator.serviceWorker.register('./sw.js', { scope: './' });
+    }).then(function (r) {
+      reg = r;
+      check();
+    }).catch(function () {});
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+    window.addEventListener('pageshow', check);
   }
+
 })();

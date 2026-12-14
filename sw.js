@@ -1,5 +1,5 @@
 /* Bump CACHE when any cached file changes so installed phones pick up the new copy. */
-var CACHE = 'route-breaks-v24';
+var CACHE = 'route-breaks-v25';
 
 var ASSETS = [
   './index.html',
@@ -61,8 +61,31 @@ self.addEventListener('fetch', function (event) {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  if (isCode(url, request)) { event.respondWith(networkFirst(request, url)); return; }
   event.respondWith(cacheFirst(request, url));
 });
+
+/* v25: pages and scripts go network-first so a reopen gets the newest code; cache is the offline fallback. */
+function isCode(url, request) {
+  return isShellRequest(url, request) || /\.(js|webmanifest)$/.test(url.pathname);
+}
+
+function networkFirst(request, url) {
+  var indexUrl = new URL('./index.html', self.location).href;
+  var shell = isShellRequest(url, request);
+  return caches.open(CACHE).then(function (cache) {
+    return fetch(request, { cache: 'no-cache' }).then(function (response) {
+      if (response && response.ok && response.type === 'basic') cache.put(shell ? indexUrl : request, response.clone());
+      return response;
+    }).catch(function () {
+      return cache.match(shell ? indexUrl : request, { ignoreSearch: true }).then(function (hit) {
+        if (hit) return hit;
+        if (!shell) return Response.error();
+        return new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      });
+    });
+  });
+}
 
 function cacheFirst(request, url) {
   var indexUrl = new URL('./index.html', self.location).href;
