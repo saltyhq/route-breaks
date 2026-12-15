@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v30/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v31/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -695,7 +695,7 @@ var RL = require('../route-log.js');
 
   /* the live status line */
   assert.equal(RL.pillText({ startSet: false }), 'Set start time');
-  assert.equal(RL.pillText({ startSet: true, loaded: false }), 'Waiting for load');
+  assert.equal(RL.pillText({ startSet: true, loaded: false }), 'Waiting for first stop');
   assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'off' }), 'GPS off');
   assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'searching' }), 'Searching GPS');
   assert.equal(RL.pillText({ startSet: true, loaded: true, gps: 'ok', atStop: true, dwellSec: 38 }), 'At stop · 0:38');

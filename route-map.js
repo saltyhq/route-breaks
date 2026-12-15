@@ -99,6 +99,7 @@
       done: Number.isInteger(s.done) ? s.done : 0,
       packages: Number.isInteger(s.packages) ? s.packages : null,
       totalStops: Number.isInteger(s.totalStops) ? s.totalStops : null,
+      firstStop: Boolean(s.firstStop),
       sched: s.sched || shift.sched || null
     };
     if (!inited) return;
@@ -108,6 +109,7 @@
       if (fresh) {
         d.loadedAt = shift.loadedAt;
         d.eng = RL.newEngine();
+        if (shift.firstStop) d.eng.first = true;
         d.doneAtLoad = shift.done;
         d.doneLog = [];
         d.mismatchSince = null;
@@ -190,6 +192,7 @@
     var good = !(typeof r.acc === 'number' && r.acc > RL.C.STOP_ACC_M);
     gps.status = good ? 'ok' : 'weak';
     if (good) gps.lastGood = Date.now();
+    if (d.firstPending && good) pinFirst(d, r.lat, r.lon, r.t);
     var added = RL.addPoint(d, r) === 'added';
     var res = RL.engineStep(d.eng, r);
     if (res.status !== 'invalid' && res.status !== 'weak') engStatus = res.status;
@@ -262,6 +265,40 @@
     /* the −/+ under Done shows only while he's stopped (or GPS can't tell) */
     var app = document.querySelector('.app');
     if (app) app.classList.toggle('is-stopped', Boolean(st.startSet && (st.atStop || !st.loaded || st.gps !== 'ok')));
+  }
+
+  /* v31: the "At first stop" tap counts stop 1 as a delivery and pins it where he is.
+     With no fix yet, the pin is placed on the first good GPS fix instead. */
+  function pinFirst(d, lat, lon, t) {
+    if (d.stops.some(function (x) { return x.first; })) return;
+    d.stops.unshift({ n: 1, arr: t, dep: t, dwell: 0, lat: RL.r5 ? RL.r5(lat) : lat, lon: RL.r5 ? RL.r5(lon) : lon, first: true });
+    d.stops.forEach(function (x, i) { x.n = i + 1; });
+    d.firstPending = false;
+  }
+  function startFirstStop() {
+    if (!inited) return;
+    var d = today();
+    d.firstPending = true;
+    var pos = null;
+    try { pos = JSON.parse(localStorage.getItem('route-breaks.pos')); } catch (err) { pos = null; }
+    var placed = false;
+    if (pos && num(pos.lat) && num(pos.lon) && num(pos.at) && Date.now() - pos.at < 120000) { pinFirst(d, pos.lat, pos.lon, Date.now()); placed = true; }
+    save(true);
+    if (placed) { queueRender(); return; }
+    try {
+      navigator.geolocation.getCurrentPosition(function (p) {
+        var dd = today();
+        if (dd.firstPending) { pinFirst(dd, p.coords.latitude, p.coords.longitude, Date.now()); save(true); queueRender(); }
+      }, function () { /* the first fix will place it */ }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+    } catch (err) { /* no GPS */ }
+  }
+  function addReattempt(n) {
+    if (!inited || !(n > 0)) return;
+    var d = today();
+    if (!Array.isArray(d.reattempts)) d.reattempts = [];
+    d.reattempts.push([Date.now(), n]);
+    save(true);
+    queueRender();
   }
 
   /* A manual correction (stepper or pad) becomes the new anchor; pace re-learns from it. */
@@ -552,7 +589,7 @@
     kpis(els.kpis, sum);
     var data = RL.drawable(d);
     var last = d.points.length ? d.points[d.points.length - 1] : null;
-    drawMap(els.map, data, { sel: sel, cur: active() ? last : null, emptyText: active() ? 'Driving starts the map.' : 'Tap Packages loaded to start tracking.' });
+    drawMap(els.map, data, { sel: sel, cur: active() ? last : null, emptyText: active() ? 'Driving starts the map.' : 'Tap At first stop to start tracking.' });
     var text = detailText(data, sel);
     els.detail.hidden = !text;
     els.detailText.textContent = text;
@@ -564,6 +601,7 @@
   function renderList(data) {
     var rows = [];
     data.stops.forEach(function (s) { rows.push({ t: s.arr, type: 'stop', id: s.n, label: 'Stop ' + s.n, val: s.est ? 'estimated' : s.man ? 'added' : RL.formatDwell(s.dwell), slow: !s.est && !s.man && s.dwell > RL.C.SLOW_STOP_S, est: s.est }); });
+    (data.reattempts || []).forEach(function (c) { rows.push({ t: c[0], type: 'fix', id: 'r' + c[0], label: 'Reattempts', val: '+' + c[1], fix: true }); });
     (data.corrections || []).forEach(function (c) { rows.push({ t: c[0], type: 'fix', id: c[0], label: 'Corrected', val: (c[1] > 0 ? '+' : '\u2212') + Math.abs(c[1]), fix: true }); });
     data.parks.forEach(function (p) { rows.push({ t: p.arr, type: 'park', id: p.arr, label: RL.parkLabel(p), val: Math.round(p.dwell / 60) + ' min', park: true }); });
     rows.sort(function (a, b) { return b.t - a.t; });
@@ -763,6 +801,8 @@
   globalThis.RouteMap = {
     init: init,
     setShift: setShift,
+    startFirstStop: startFirstStop,
+    addReattempt: addReattempt,
     feed: feed,
     correct: correct,
     catchUp: catchUp,

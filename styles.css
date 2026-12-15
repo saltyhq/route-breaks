@@ -1722,3 +1722,67 @@ input.stat-num.stat-mirrored { position: absolute; width: 1px; height: 1px; opac
 @media (prefers-reduced-motion: reduce) { .brk-dot, .brk-sw, .brk-sw::after, .brk-opt { transition: none; } }
 .brk-opt span:last-child { white-space: nowrap; }
 @media (max-width: 350px) { .brk-opt { gap: 6px; padding: 0 6px; font-size: 13px; } .brk-sw { width: 30px; } .brk-opt[aria-pressed="true"] .brk-sw::after { transform: translateX(10px); } }
+
+/* ---------- v31: live time bubble above the marker while dragging ---------- */
+.brk-bubble {
+  position: absolute; left: 0; top: 2px; z-index: 6; pointer-events: none; white-space: nowrap;
+  padding: 7px 13px; border-radius: 12px; font-size: 17px; font-weight: 850; letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
+  background: var(--fill); color: var(--on-fill);
+  box-shadow: 0 10px 22px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+  opacity: 0; transform: translate(-50%, 6px) scale(0.92); transform-origin: 50% 100%;
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.34, 1.3, 0.64, 1);
+}
+.brk-bubble::after { content: ""; position: absolute; left: calc(50% + var(--ax, 0px)); bottom: -5px; width: 10px; height: 10px; margin-left: -5px; background: inherit; transform: rotate(45deg); border-radius: 2px; }
+.brk-bubble.is-on { opacity: 1; transform: translate(-50%, 0) scale(1); }
+.brk-slider.is-drag .brk-tip { transition: opacity 0.12s ease, transform 0.18s ease; }
+@media (prefers-reduced-motion: reduce) { .brk-bubble { transition: none; } }
+.brk-slider.is-drag .brk-knob.is-drag .brk-tip { opacity: 0; }
+
+/* ---------- v31: subtle slider flairs ---------- */
+.brk-trail {
+  position: absolute; top: 60px; height: 8px; margin-top: -4px; border-radius: 4px; pointer-events: none; z-index: 1;
+  background: color-mix(in srgb, #ffffff 55%, var(--accent));
+  opacity: 0; transition: opacity 0.14s ease;
+}
+.brk-trail.is-on { opacity: 0.42; }
+.brk-trail.is-fade { opacity: 0; transition: opacity 0.5s ease; }
+.brk-sweep {
+  position: absolute; top: 60px; left: 0; height: 8px; margin-top: -4px; width: 100%; border-radius: 4px; pointer-events: none; z-index: 1;
+  overflow: hidden; opacity: 0;
+}
+.brk-sweep::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 45%, #fff) 50%, transparent);
+  opacity: 0.5;
+}
+.brk-sweep.is-on { opacity: 1; }
+.brk-sweep.is-on::before { animation: brk-sweep 0.48s ease-out both; }
+@keyframes brk-sweep { from { transform: translateX(0); } to { transform: translateX(350%); } }
+.brk-knob.is-grab .brk-dot, .brk-knob.is-drag .brk-dot {
+  box-shadow: 0 2px 6px -1px rgba(2, 20, 40, 0.35), 0 0 0 3px var(--card), 0 0 0 7px color-mix(in srgb, var(--accent) 18%, transparent), 0 0 14px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.brk-knob.is-lunch.is-grab .brk-dot, .brk-knob.is-lunch.is-drag .brk-dot {
+  box-shadow: 0 0 0 3px var(--card), 0 6px 14px -3px rgba(2, 60, 110, 0.55), 0 0 0 8px color-mix(in srgb, var(--accent) 18%, transparent), 0 0 16px color-mix(in srgb, var(--accent) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.brk-knob.is-drag .brk-dot { transform: scale(1.04); }
+.brk-knob:active .brk-dot { transform: scale(1.04); }
+.brk-knob.is-lunch.is-drag.is-edge .brk-dot, .brk-knob.is-edge .brk-dot {
+  box-shadow: 0 0 0 3px var(--card), 0 4px 10px -3px rgba(2, 60, 110, 0.35), 0 0 0 7px color-mix(in srgb, var(--accent) 9%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  filter: saturate(0.7) brightness(0.96);
+}
+.brk-knob.is-settle .brk-dot { animation: brk-settle 0.38s cubic-bezier(0.3, 1.2, 0.5, 1) both; }
+@keyframes brk-settle {
+  0% { transform: scale(1.04); }
+  55% { transform: scale(0.985); }
+  100% { transform: scale(1); }
+}
+.brk-knob.is-shim .brk-dot { animation: brk-shim 0.46s ease-out both; }
+@keyframes brk-shim {
+  0% { opacity: 0; transform: scale(0.7); }
+  60% { opacity: 1; transform: scale(1.05); box-shadow: 0 2px 6px -1px rgba(2, 20, 40, 0.35), 0 0 0 3px var(--card), 0 0 0 7px color-mix(in srgb, var(--accent) 16%, transparent); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brk-trail, .brk-sweep { display: none; }
+  .brk-knob.is-settle .brk-dot, .brk-knob.is-shim .brk-dot, .brk-sweep.is-on::before { animation: none; }
+}

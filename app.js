@@ -17,6 +17,7 @@
   var BRK_DUR = 460;
   var BRK_STAGGER = 60;
   /* v29: Breaks card and Max Dryness state (declared early: the first render uses it) */
+  var re = { val: '0', fresh: true, from: '' };
   var brk = { sel: -1, drag: -1, shown: null, anim: 0, slots: null, slotsAt: 0, slotsDay: '', pending: null, lastTry: 0,
     busy: false, notice: null, evalKey: 0, dismissed: {}, timer: 0 };
   var lastSource = 'split';
@@ -130,7 +131,9 @@
       wxFrom: '',
       wxApplied: '',
       wxGate: null,
-      breakOff: [false, false]
+      breakOff: [false, false],
+      firstStop: false,
+      reAsked: null
     };
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -171,6 +174,8 @@
       if (data.wxGate && typeof data.wxGate.day === 'string' && Array.isArray(data.wxGate.g)) base.wxGate = data.wxGate;
       /* v30: the two 15-minute breaks can be switched off. Anyone upgrading has no setting, so both stay on. */
       if (Array.isArray(data.breakOff)) base.breakOff = [data.breakOff[0] === true, data.breakOff[1] === true];
+      base.firstStop = data.firstStop === true;
+      if (typeof data.reAsked === 'number' && isFinite(data.reAsked)) base.reAsked = data.reAsked;
     } catch (err) {
       return base;
     }
@@ -200,7 +205,9 @@
         wxFrom: state.wxFrom,
         wxApplied: state.wxApplied,
         wxGate: state.wxGate,
-        breakOff: state.breakOff
+        breakOff: state.breakOff,
+        firstStop: state.firstStop,
+        reAsked: state.reAsked
       }));
     } catch (err) {
       /* Storage can be blocked in private mode. The plan still works for this visit. */
@@ -384,6 +391,8 @@
     logToday();
     state.currentStop = null;
     state.loadedAt = null;
+    state.firstStop = false;
+    state.reAsked = null;
     state.day = today;
     persist();
     return true;
@@ -454,6 +463,7 @@
     els.pace.hidden = true;
     renderTracking(plan);
     document.title = titleFor(parts, target);
+    maybeAskRe();
   }
 
   /* Packages loaded gates GPS: before it, the main screen shows one button; after it, one status line. */
@@ -493,12 +503,13 @@
     els.loadBtn.hidden = !startSet || loaded;
     app.classList.toggle('needs-load', startSet && !loaded);
     if (els.loadedAt) {
-      els.loadedAt.textContent = loaded ? 'Tracking since ' + BP.formatClock(new Date(state.loadedAt).getHours() * 60 + new Date(state.loadedAt).getMinutes()).text + ' · auto-stop is on' : startSet ? 'Tap Packages loaded on the main screen to start GPS tracking.' : '';
+      els.loadedAt.textContent = loaded ? 'Tracking since ' + BP.formatClock(new Date(state.loadedAt).getHours() * 60 + new Date(state.loadedAt).getMinutes()).text + ' · auto-stop is on' : startSet ? 'Tap At first stop on the main screen to start GPS tracking.' : '';
     }
     if (globalThis.RouteMap) {
       RouteMap.setShift({
         startSet: startSet, loadedAt: loaded ? state.loadedAt : null,
         done: state.currentStop == null ? 0 : state.currentStop,
+        firstStop: Boolean(state.firstStop),
         packages: state.packages, totalStops: state.stops,
         sched: scheduleFor(plan)
       });
@@ -509,7 +520,13 @@
     if (!getPlan()) return;
     state.loadedAt = Date.now();
     if (!state.day) state.day = localDay(new Date());
+    /* v31: the tap happens at the first stop, so it counts that stop as a delivery */
+    state.firstStop = true;
+    state.reAsked = null;
+    if (!(state.currentStop > 0)) state.currentStop = 1;
     persist();
+    renderNow();
+    if (globalThis.RouteMap && RouteMap.startFirstStop) RouteMap.startFirstStop();
     logToday();
     renderNow();
   }
@@ -1048,6 +1065,29 @@
       k.classList.toggle('tip-down', !up);
     });
     brk.shown = times.slice();
+    brkBubble();
+    brkFxTrail();
+  }
+
+  /* v31: while a marker is dragged, a big time bubble floats above it, clear of the finger.
+     It slides sideways only as far as needed to stay inside the track at either end. */
+  function brkBubble() {
+    var bub = document.getElementById('brk-bubble');
+    if (!bub) return;
+    var slider = document.getElementById('brk-slider');
+    var i = brk.drag;
+    if (i < 0 || !brk.shown) { bub.classList.remove('is-on'); slider.classList.remove('is-drag'); return; }
+    var knobs = brkKnobs();
+    var track = document.getElementById('brk-track');
+    bub.textContent = BP.formatClock(brk.shown[i]).text;
+    var kx = knobs[i].offsetLeft;
+    var w = bub.offsetWidth;
+    var tw = track.clientWidth;
+    var x = Math.max(w / 2, Math.min(tw - w / 2, kx));
+    bub.style.left = x + 'px';
+    bub.style.setProperty('--ax', (kx - x) + 'px');
+    bub.classList.add('is-on');
+    slider.classList.add('is-drag');
   }
 
   function renderBrk() {
@@ -1107,7 +1147,7 @@
           knobs[i].classList.remove('is-land');
           void knobs[i].offsetWidth;
           knobs[i].classList.add('is-land');
-          window.setTimeout(function () { knobs[i].classList.remove('is-land'); }, 700);
+          /* the glow is per marker, but the labels must not fade one by one (v31) */
           if (i === 2 || landed.every(Boolean)) brkHaptic(10);
         }
         return from[i] + (to[i] - from[i]) * brkEase(x);
@@ -1116,8 +1156,15 @@
       var done = now - t0 >= BRK_DUR + 2 * BRK_STAGGER;
       if (done) {
         brk.anim = 0;
-        document.getElementById('brk-slider').classList.remove('is-anim');
         brkPlace(to);
+        /* hold every label through the landing glow, then fade them all together */
+        knobs.forEach(function (k) { k.classList.add('is-land'); });
+        document.getElementById('brk-slider').classList.remove('is-anim');
+        if (brk.landT) window.clearTimeout(brk.landT);
+        brk.landT = window.setTimeout(function () {
+          brk.landT = 0;
+          brkKnobs().forEach(function (k) { k.classList.remove('is-land'); });
+        }, 900);
         return;
       }
       brk.anim = window.requestAnimationFrame(frame);
@@ -1131,6 +1178,101 @@
     void s.offsetWidth;
     s.classList.add('is-pulse');
     window.setTimeout(function () { s.classList.remove('is-pulse'); }, 900);
+  }
+
+
+  /* ---------- v31: subtle slider flairs (all blue, under 0.5 s, skipped when motion is reduced) ---------- */
+  function brkReduce() { return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+
+  function brkFxGrab(i) {
+    var k = brkKnobs()[i];
+    brk.grabX = k.offsetLeft;
+    brk.edge = 0;
+    k.classList.remove('is-edge', 'is-settle');
+    k.querySelector('.brk-dot').style.transform = '';
+    var tr = document.getElementById('brk-trail');
+    if (tr) { tr.classList.remove('is-on', 'is-fade'); }
+    if (!brkReduce()) k.classList.add('is-grab');
+  }
+
+  function brkFxTrail() {
+    var tr = document.getElementById('brk-trail');
+    if (!tr || brk.drag < 0 || brk.grabX == null || brkReduce()) return;
+    var x = brkKnobs()[brk.drag].offsetLeft;
+    var a = Math.min(brk.grabX, x), b = Math.max(brk.grabX, x);
+    tr.style.left = a + 'px';
+    tr.style.width = (b - a) + 'px';
+    tr.classList.remove('is-fade');
+    tr.classList.toggle('is-on', b - a > 2);
+  }
+
+  /* lunch pushed past the edge of its window: the marker follows only a little (max 7px), with a dimmer glow */
+  function brkFxEdge(i, raw, rng) {
+    var k = brkKnobs()[i];
+    var dot = k.querySelector('.brk-dot');
+    var over = 0;
+    if (i === 2) {
+      var lw = BP.lunchWindow(brkSpan().start, state.shiftHours);
+      if (raw < lw.min) over = raw - lw.min;
+      else if (raw > lw.max) over = raw - lw.max;
+    }
+    if (!over || brkReduce()) {
+      if (brk.edge) { brk.edge = 0; dot.style.transform = ''; k.classList.remove('is-edge'); }
+      return;
+    }
+    var sp = brkSpan();
+    var track = document.getElementById('brk-track');
+    var ppm = track.clientWidth / Math.max(1, sp.end - sp.start);
+    var px = over * ppm * 0.22;
+    px = Math.max(-7, Math.min(7, px));
+    brk.edge = px;
+    dot.style.transform = 'translateX(' + px.toFixed(1) + 'px) scale(1.04)';
+    k.classList.add('is-edge');
+  }
+
+  function brkFxRelease(i, moved) {
+    var k = brkKnobs()[i];
+    var dot = k.querySelector('.brk-dot');
+    k.classList.remove('is-grab');
+    var wasEdge = Boolean(brk.edge);
+    brk.edge = 0;
+    dot.style.transform = '';
+    k.classList.remove('is-edge');
+    var tr = document.getElementById('brk-trail');
+    if (tr && tr.classList.contains('is-on')) {
+      tr.classList.add('is-fade');
+      tr.classList.remove('is-on');
+      window.setTimeout(function () { tr.classList.remove('is-fade'); }, 520);
+    }
+    brk.grabX = null;
+    if ((moved || wasEdge) && !brkReduce()) {
+      k.classList.remove('is-settle');
+      void dot.offsetWidth;
+      k.classList.add('is-settle');
+      window.setTimeout(function () { k.classList.remove('is-settle'); }, 420);
+    }
+  }
+
+  /* switching a 15 on: its marker fades in with one soft pulse; off: it fades out (existing transition) */
+  function brkFxShim() {
+    var sh = brk.shim;
+    brk.shim = null;
+    if (!sh || !sh.on || brkReduce()) return;
+    var k = brkKnobs()[sh.i];
+    k.classList.remove('is-shim');
+    void k.offsetWidth;
+    k.classList.add('is-shim');
+    window.setTimeout(function () { k.classList.remove('is-shim'); }, 480);
+  }
+
+  function brkSweepThen(from, to) {
+    var sw = document.getElementById('brk-sweep');
+    if (!sw || brkReduce() || !from || !to.some(function (t, i) { return Math.abs(t - from[i]) >= 1; })) { brkAnimate(from, to); return; }
+    sw.classList.remove('is-on');
+    void sw.offsetWidth;
+    sw.classList.add('is-on');
+    window.setTimeout(function () { brkAnimate(from, to); }, 160);
+    window.setTimeout(function () { sw.classList.remove('is-on'); }, 500);
   }
 
   function brkSetTimes(times) {
@@ -1189,7 +1331,7 @@
       brkSetTimes(opt.times);
       persist();
       renderAll();
-      brkAnimate(from, brkTimes());
+      brkSweepThen(from, brkTimes());
     });
   }
 
@@ -1233,6 +1375,7 @@
     var off = [state.breakOff[0], state.breakOff[1]];
     off[i] = !off[i];
     state.breakOff = off;
+    brk.shim = { i: i, on: !off[i] };
     if (brk.sel === i && off[i]) brk.sel = -1;
     if (state.breakMode === 'custom' && Array.isArray(state.breakTimes) && !off[i]) {
       /* switched back on: fit it between its neighbours again */
@@ -1242,6 +1385,7 @@
     brkHaptic(8);
     persist();
     renderAll();
+    brkFxShim();
   }
 
   function brkSetMode(mode) {
@@ -1286,20 +1430,26 @@
     brkKnobs().forEach(function (k, i) {
       k.addEventListener('pointerdown', function (ev) {
         if (brk.anim) { window.cancelAnimationFrame(brk.anim); brk.anim = 0; slider.classList.remove('is-anim'); }
+        if (brk.landT) { window.clearTimeout(brk.landT); brk.landT = 0; }
+        brkKnobs().forEach(function (o) { o.classList.remove('is-land'); });
         brk.sel = i;
         brk.drag = i;
         brk.cur = (brk.shown || brkTimes()).slice();
         brk.moved = false;
         try { k.setPointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
         brkKnobs().forEach(function (o, j) { o.classList.toggle('is-sel', j === i); o.classList.toggle('is-drag', j === i); });
+        brkFxGrab(i);
+        brkBubble();
         ev.preventDefault();
       });
       k.addEventListener('pointermove', function (ev) {
         if (brk.drag !== i) return;
         var sp = brkSpan();
         var rng = BP.breakRange(brk.cur, i, sp.start, sp.end, state.breakOff);
-        var t = Math.round(at(ev) / 5) * 5;
+        var rawT = at(ev);
+        var t = Math.round(rawT / 5) * 5;
         t = Math.max(Math.ceil(rng.min / 5) * 5, Math.min(Math.floor(rng.max / 5) * 5, t));
+        brkFxEdge(i, rawT, rng);
         if (t === brk.cur[i]) return;
         brk.cur[i] = t;
         brk.moved = true;
@@ -1311,6 +1461,8 @@
         if (brk.drag !== i) return;
         brk.drag = -1;
         k.classList.remove('is-drag');
+        brkBubble();
+        brkFxRelease(i, brk.moved);
         if (brk.moved) {
           brkSetTimes(brk.cur);
           persist();
@@ -1426,6 +1578,72 @@
     shifts.forEach(function (e) { if (e.date === state.day) had = e; });
     if (had && !(had.done > 0)) { shifts = RS.remove(shifts, state.day); saveShifts(); renderHistory(); }
     if (globalThis.RouteMap && RouteMap.discardToday) RouteMap.discardToday();
+  }
+
+
+  /* ---------- v31: reattempts / rescue packages at the end of the route ---------- */
+  function routeFinished() {
+    return state.stops != null && state.currentStop != null && state.currentStop >= state.stops;
+  }
+
+  function openRe(from) {
+    re.val = '0';
+    re.fresh = true;
+    re.from = from;
+    document.getElementById('re-num').textContent = '0';
+    document.getElementById('re-sheet').hidden = false;
+  }
+
+  function closeRe() { document.getElementById('re-sheet').hidden = true; }
+
+  /* Done reached the total: ask once for this total. */
+  function maybeAskRe() {
+    if (!routeFinished() || !isRealDay()) return;
+    var sheet = document.getElementById('re-sheet');
+    if (!sheet.hidden || (els.clearSheet && !els.clearSheet.hidden) || (els.pad && !els.pad.hidden)) return;
+    if (state.reAsked === state.stops) return;
+    state.reAsked = state.stops;
+    persist();
+    openRe('auto');
+  }
+
+  function reKey(k) {
+    if (k === 'ok') { reOk(); return; }
+    if (k === 'del') re.val = re.fresh ? '0' : (re.val.slice(0, -1) || '0');
+    else if (re.fresh || re.val === '0') re.val = k;
+    else if (re.val.length < 3) re.val += k;
+    re.fresh = false;
+    if (re.val.length > 1) re.val = re.val.replace(/^0+/, '') || '0';
+    document.getElementById('re-num').textContent = re.val;
+  }
+
+  function reOk() {
+    var n = parseInt(re.val, 10) || 0;
+    closeRe();
+    if (n <= 0) { openClear(); return; }
+    state.stops = Math.min(9999, state.stops + n);
+    state.reAsked = null;
+    persist();
+    if (globalThis.RouteMap && RouteMap.addReattempt) RouteMap.addReattempt(n);
+    logToday();
+    renderAll();
+  }
+
+  function reCancel() {
+    closeRe();
+    if (state.reAsked !== state.stops) { state.reAsked = state.stops; persist(); }
+  }
+
+  function bindRe() {
+    var sheet = document.getElementById('re-sheet');
+    if (!sheet) return;
+    document.getElementById('re-keys').addEventListener('click', function (ev) {
+      var b = ev.target.closest('button[data-k]');
+      if (b) reKey(b.getAttribute('data-k'));
+    });
+    document.getElementById('re-cancel').addEventListener('click', reCancel);
+    sheet.addEventListener('click', function (ev) { if (ev.target === sheet) reCancel(); });
+    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && !sheet.hidden) reCancel(); });
   }
 
   function openClear() {
@@ -1681,7 +1899,11 @@
       persist();
       renderMileage();
     });
-    els.clearDay.addEventListener('click', openClear);
+    els.clearDay.addEventListener('click', function () {
+      /* v31: End first asks about reattempts / rescue packages */
+      if (state.stops != null && isRealDay()) openRe('end'); else openClear();
+    });
+    bindRe();
     document.getElementById('clear-cancel').addEventListener('click', closeClear);
     document.getElementById('clear-ok').addEventListener('click', function () {
       var real = clearReal;
@@ -1708,6 +1930,8 @@
       state.packages = null;
       state.day = null;
       state.loadedAt = null;
+      state.firstStop = false;
+      state.reAsked = null;
       ['stops', 'start', 'combo', 'packages'].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.value = '';

@@ -93,6 +93,7 @@
         var st = { n: d.stops.length + 1, arr: s.arr, dep: s.dep, dwell: Math.round((s.dep - s.arr) / 1000), lat: s.lat, lon: s.lon };
         if (s.est) st.est = 1;
         if (s.man) st.man = 1;
+        if (s.first) st.first = true;
         d.stops.push(st);
       });
     }
@@ -109,10 +110,12 @@
     if (Number.isInteger(raw.doneAtLoad) && raw.doneAtLoad >= 0) d.doneAtLoad = raw.doneAtLoad;
     if (Array.isArray(raw.doneLog)) d.doneLog = raw.doneLog.filter(function (x) { return Array.isArray(x) && num(x[0]) && num(x[1]); }).slice(-600);
     if (num(raw.mismatchSince)) d.mismatchSince = raw.mismatchSince;
+    if (raw.firstPending) d.firstPending = true;
     if (Number.isInteger(raw.packages) && raw.packages >= 0) d.packages = raw.packages;
     if (Number.isInteger(raw.totalStops) && raw.totalStops > 0) d.totalStops = raw.totalStops;
     if (Number.isInteger(raw.done) && raw.done >= 0) d.done = raw.done;
     /* v22: manual corrections as offsets (pins untouched) */
+    if (Array.isArray(raw.reattempts)) d.reattempts = raw.reattempts.filter(function (c) { return Array.isArray(c) && num(c[0]) && Number.isInteger(c[1]) && c[1] > 0; }).slice(-50);
     if (Array.isArray(raw.corrections)) {
       d.corrections = raw.corrections.filter(function (c) { return Array.isArray(c) && num(c[0]) && Number.isInteger(c[1]) && c[1] !== 0; }).slice(-100);
     }
@@ -201,7 +204,19 @@
     var speed = cleanSpeed(r.speed);
     if (!eng.origin) {
       eng.origin = { lat: r.lat, lon: r.lon, t: r.t };
-      eng.phase = 'station';
+      /* v31: 'first' = tracking began with the "At first stop" tap, so the first stop is already counted.
+         Stay quiet only until he drives away from that spot (about 35 m), then detect every stop normally. */
+      eng.phase = eng.first ? 'first' : 'station';
+    }
+    if (eng.phase === 'first') {
+      var speed0 = cleanSpeed(r.speed);
+      var away = haversine(eng.origin, r);
+      if (away > C.LEAVE_M || (away > 15 && speed0 != null && speed0 > C.MOVING_MPS)) {
+        eng.phase = 'route';
+        eng.cand = null;
+        return { status: 'moving', event: null };
+      }
+      return { status: 'first', event: null };
     }
     if (eng.phase === 'station') {
       if (haversine(eng.origin, r) <= C.STATION_M) return { status: 'station', event: null };
@@ -480,12 +495,12 @@
   /* The one status line on the main screen. */
   function pillText(c) {
     if (!c.startSet) return 'Set start time';
-    if (!c.loaded) return 'Waiting for load';
+    if (!c.loaded) return 'Waiting for first stop';
     if (c.gps === 'unsupported') return 'No GPS on this phone';
     if (c.gps === 'off') return 'GPS off';
     if (c.gps === 'searching' || c.gps === 'weak' && !c.atStop) return c.gps === 'weak' ? 'Weak GPS' : 'Searching GPS';
     if (c.atStop) return 'At stop · ' + formatClockDwell(c.dwellSec || 0);
-    if (c.phase === 'station') return 'Auto · leaving station';
+    if (c.phase === 'station') return 'Auto · leaving first stop';
     if (c.avgDwellSec != null) return 'Auto · ' + formatDwell(c.avgDwellSec) + ' avg';
     return 'Auto · on route';
   }
@@ -534,7 +549,8 @@
       sum: summary(day),
       path: simplify(day.points, C.ARCHIVE_POINTS).map(function (p) { return [r5(p.lat), r5(p.lon)]; }),
       stops: day.stops.map(function (s) { return [s.lat, s.lon, s.dwell, s.arr, s.est ? 1 : s.man ? 2 : 0]; }),
-      parks: day.parks.map(function (p) { return { kind: p.kind, arr: p.arr, dep: p.dep, dwell: p.dwell, lat: p.lat, lon: p.lon, place: p.place }; })
+      parks: day.parks.map(function (p) { return { kind: p.kind, arr: p.arr, dep: p.dep, dwell: p.dwell, lat: p.lat, lon: p.lon, place: p.place }; }),
+      reattempts: day.reattempts || []
     };
   }
 
@@ -545,10 +561,11 @@
         path: day.path.map(function (p) { return { lat: p[0], lon: p[1] }; }),
         stops: day.stops.map(function (s, i) { return { n: i + 1, lat: s[0], lon: s[1], dwell: s[2], arr: s[3], est: s[4] === 1 ? 1 : 0, man: s[4] === 2 ? 1 : 0 }; }),
         parks: day.parks,
-        corrections: []
+        corrections: [],
+        reattempts: day.reattempts || []
       };
     }
-    return { path: day.points, stops: day.stops, parks: day.parks, corrections: day.corrections || [] };
+    return { path: day.points, stops: day.stops, parks: day.parks, corrections: day.corrections || [], reattempts: day.reattempts || [] };
   }
 
   /* Keeps today and the last KEEP_DAYS days; archives every day that isn't today. */
