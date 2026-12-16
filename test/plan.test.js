@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v31/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v32/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -659,19 +659,19 @@ var RL = require('../route-log.js');
   assert.equal(run(sim([{ drive: 600 }, { stay: 120, acc: 80 }, { drive: 300 }])).done, 0);
   assert.equal(RL.engineStep(RL.newEngine(), { t: T0, lat: 1, lon: 1, acc: 70 }).status, 'weak');
 
-  /* classification: 6-10 min parked, 10-22 min 15m break, 23+ min lunch */
+  /* v32 classification: 20 s to 7 min delivery stop, 7 min or more a break (kind decided on apply) */
   assert.equal(RL.classify(19), null);
   assert.equal(RL.classify(20), 'delivery');
   assert.equal(RL.classify(359), 'delivery');
-  assert.equal(RL.classify(360), 'park');
-  assert.equal(RL.classify(599), 'park');
-  assert.equal(RL.classify(600), 'break');
+  assert.equal(RL.classify(360), 'delivery');
+  assert.equal(RL.classify(419), 'delivery');
+  assert.equal(RL.classify(420), 'break');
   assert.equal(RL.classify(22 * 60), 'break');
-  assert.equal(RL.classify(23 * 60), 'lunch');
+  assert.equal(RL.classify(23 * 60), 'break');
   var day = run(sim([{ drive: 600 }, { stay: 8 * 60 }, { drive: 400 }, { stay: 14 * 60 }, { drive: 400 }, { stay: 30 * 60 }, { drive: 400 }]));
   assert.equal(day.done, 0);
-  assert.deepEqual(day.day.parks.map(function (x) { return x.kind; }), ['park', 'break', 'lunch']);
-  assert.deepEqual(day.breaks.map(function (x) { return x.type; }), [15, 30]);
+  assert.deepEqual(day.day.parks.map(function (x) { return x.kind; }), ['break', 'break', 'lunch']);
+  assert.deepEqual(day.breaks.map(function (x) { return x.type; }), [15, 15, 30]);
 
   /* lunch matched to a Nearby food place within 200 m */
   var lunchAt = day.day.parks[2];
@@ -743,6 +743,87 @@ var RL = require('../route-log.js');
   var setHtml = htmlV19.slice(htmlV19.indexOf('id="tab-set"'));
   assert.ok(setHtml.indexOf('id="clear-day"') < setHtml.indexOf('id="mileage"'));
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'route-map.js'), 'utf8') + fs.readFileSync(path.join(root, 'route-log.js'), 'utf8'), /fetch\(|XMLHttpRequest|sendBeacon/);
+
+  /* ---------- v32: live break detection ---------- */
+  (function () {
+    RL.setBreakOff([false, false]);
+    var park = function (kind, min, dwellMin) { return { kind: kind, arr: T0 + min * 60000, dep: T0 + (min + dwellMin) * 60000, dwell: dwellMin * 60, lat: 41.5, lon: -73.0, place: '' }; };
+    function fresh() { return RL.emptyDay('2026-12-16'); }
+    function stayFor(day, sec) {
+      /* drive away from station, then sit still for sec seconds */
+      var rs = sim([{ drive: 600 }, { stay: sec }]);
+      rs.forEach(function (r) { RL.engineStep(day.eng, r); });
+      return rs[rs.length - 1].t;
+    }
+    var d = fresh(); d.eng = RL.newEngine();
+    var t = stayFor(d, 419);
+    assert.equal(RL.liveBreak(d, t), null, '6:59 is still a stop');
+    d = fresh(); d.eng = RL.newEngine();
+    t = stayFor(d, 421);
+    var lb = RL.liveBreak(d, t);
+    assert.ok(lb && lb.kind === 'break' && lb.label === 'Break 1', '7:01 is live Break 1 ' + JSON.stringify(lb));
+    assert.equal(d.parks.length, 0, 'nothing logged while still sitting');
+
+    /* ends on departure and is logged once */
+    var d2 = fresh(); d2.eng = RL.newEngine();
+    var rs = sim([{ drive: 600 }, { stay: 12 * 60 }, { drive: 300 }]);
+    var entries = [];
+    rs.forEach(function (r) { var res = RL.engineStep(d2.eng, r); if (res.event) { var ch = RL.applyEvent(d2, res.event, []); if (ch.breakEntry) entries.push(ch.breakEntry); } });
+    assert.equal(d2.parks.length, 1);
+    assert.equal(d2.parks[0].kind, 'break');
+    assert.ok(d2.parks[0].dwell >= 700 && d2.parks[0].dwell <= 730, 'dwell ' + d2.parks[0].dwell);
+    assert.equal(entries.length, 1);
+    assert.equal(RL.liveBreak(d2, rs[rs.length - 1].t), null, 'not live after leaving');
+    lb = RL.liveBreak; 
+
+    /* 6:30 stop stays a delivery */
+    var d3 = run(sim([{ drive: 600 }, { stay: 390 }, { drive: 300 }]));
+    assert.equal(d3.done, 1);
+    assert.equal(d3.day.parks.length, 0);
+
+    /* lunch at 23+ when lunch is next (both 15s taken) */
+    var d4 = fresh();
+    d4.parks.push(park('break', 0, 15), park('break', 60, 14));
+    assert.equal(RL.breakKindFor(d4, 22 * 60), 'park');
+    assert.equal(RL.breakKindFor(d4, 23 * 60), 'lunch');
+    d4.eng = RL.newEngine();
+    t = stayFor(d4, 23 * 60 + 30);
+    lb = RL.liveBreak(d4, t);
+    assert.ok(lb && lb.kind === 'lunch' && lb.label === 'Lunch', 'live lunch ' + JSON.stringify(lb));
+
+    /* lunch at 23+ even when a 15 is still untaken, if lunch is next? -> a 15 is untaken so it stays a 15 */
+    var d5 = fresh();
+    d5.parks.push(park('break', 0, 15));
+    assert.equal(RL.breakKindFor(d5, 30 * 60), 'lunch', 'lunch untaken and 23+: lunch');
+
+    /* cap: 3 breaks taken -> parked */
+    var d6 = fresh();
+    d6.parks.push(park('break', 0, 15), park('break', 60, 14), park('lunch', 120, 30));
+    assert.equal(RL.breakKindFor(d6, 15 * 60), 'park');
+    assert.equal(RL.breakKindFor(d6, 40 * 60), 'park');
+
+    /* switched-off 15s are skipped */
+    var d7 = fresh();
+    RL.setBreakOff([true, true]);
+    assert.equal(RL.breakKindFor(d7, 10 * 60, [true, true]), 'park', 'both 15s off, under 23: not a break');
+    assert.equal(RL.breakKindFor(d7, 25 * 60, [true, true]), 'lunch');
+    RL.setBreakOff([true, false]);
+    assert.equal(RL.breakKindFor(d7, 10 * 60, [true, false]), 'break');
+    d7.eng = RL.newEngine();
+    t = stayFor(d7, 9 * 60);
+    lb = RL.liveBreak(d7, t, [true, false]);
+    assert.ok(lb && lb.label === 'Break 2', 'Break 1 off -> next is Break 2 ' + JSON.stringify(lb));
+    RL.setBreakOff([false, false]);
+
+    /* second 15 */
+    var d8 = fresh();
+    d8.parks.push(park('break', 0, 15));
+    d8.eng = RL.newEngine();
+    t = stayFor(d8, 8 * 60);
+    lb = RL.liveBreak(d8, t);
+    assert.ok(lb && lb.label === 'Break 2', JSON.stringify(lb));
+    console.log('v32 live break tests passed');
+  })();
 })();
 
 

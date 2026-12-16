@@ -102,6 +102,7 @@
       firstStop: Boolean(s.firstStop),
       sched: s.sched || shift.sched || null
     };
+    if (RL.setBreakOff) RL.setBreakOff(s.breakOff);
     if (!inited) return;
     var d = today();
     if (active()) {
@@ -241,6 +242,7 @@
   }
 
   var noteText = '';
+  var liveBreakShown = false;
 
   function renderPill() {
     if (!els.pill) return;
@@ -259,6 +261,13 @@
     }
     /* v29: Max Dryness says "Rain now, good time for Break 2" here (the count check still comes first) */
     if (noteText && text !== 'Check count?') { text = noteText; paceTone = 'wx'; }
+    /* v32: sitting 7+ min = on his break */
+    var lb = RL.liveBreak ? RL.liveBreak(today(), Date.now(), RL.breakOffNow()) : null;
+    if (lb && st.loaded) {
+      text = 'On ' + lb.label + ' · ' + RL.formatClockDwell(lb.dwellSec);
+      paceTone = '';
+    }
+    if (liveBreakShown !== Boolean(lb)) { liveBreakShown = Boolean(lb); if (hooks.onLiveBreak) hooks.onLiveBreak(); }
     if (els.pill.textContent !== text) els.pill.textContent = text;
     var tone = paceTone ? paceTone : !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : text === 'Check count?' ? 'check' : 'auto';
     els.pill.setAttribute('data-tone', tone);
@@ -799,6 +808,7 @@
   }
 
   globalThis.RouteMap = {
+    liveBreak: function () { return RL.liveBreak ? RL.liveBreak(today(), Date.now(), RL.breakOffNow()) : null; },
     init: init,
     setShift: setShift,
     startFirstStop: startFirstStop,

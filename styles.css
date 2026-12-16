@@ -1786,3 +1786,7 @@ input.stat-num.stat-mirrored { position: absolute; width: 1px; height: 1px; opac
   .brk-trail, .brk-sweep { display: none; }
   .brk-knob.is-settle .brk-dot, .brk-knob.is-shim .brk-dot, .brk-sweep.is-on::before { animation: none; }
 }
+
+/* v32: Settings slides in from the right */
+html.book-right .book { transform: translate3d(100%, 0, 0); box-shadow: -8px 0 32px rgba(0, 0, 0, 0.18); }
+html.book-right.book-open .book { transform: none; }

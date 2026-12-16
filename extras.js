@@ -640,9 +640,26 @@
     }
   }
 
+  /* v32: where the radar looks: fresh GPS, else the last known position, else Waterbury, CT. Never nowhere. */
+  var RADAR_FALLBACK = { lat: 41.55, lon: -73.04 };
+  function validPos(p) { return Boolean(p) && typeof p.lat === 'number' && typeof p.lon === 'number' && isFinite(p.lat) && isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180; }
+  function radarWhere(p) {
+    if (validPos(p)) return p;
+    if (validPos(pos)) return pos;
+    return RADAR_FALLBACK;
+  }
+
   function updateWindy(p) {
-    if (radar.mode !== 'windy' || !p) return;
-    if (radar.windyFor && G.distanceMiles(radar.windyFor.lat, radar.windyFor.lon, p.lat, p.lon) <= 2 && radarEls.windy.getAttribute('src')) return;
+    if (radar.mode !== 'windy') return;
+    var fresh = validPos(p);
+    p = radarWhere(p);
+    /* the first real GPS fix always takes over from the fallback / last-known view */
+    if (fresh && radar.windyFor && !radar.windyGps) {
+      radar.windyGps = true;
+      if (G.distanceMiles(radar.windyFor.lat, radar.windyFor.lon, p.lat, p.lon) > 0.05) radar.windyFor = null;
+    } else if (fresh) radar.windyGps = true;
+    /* reload only after a meaningful move (10 km), so the embed is not constantly refreshed */
+    if (radar.windyFor && G.distanceMiles(radar.windyFor.lat, radar.windyFor.lon, p.lat, p.lon) <= 10 / 1.609344 && radarEls.windy.getAttribute('src')) return;
     radarEls.windy.src = G.windyEmbedUrl(p.lat, p.lon, 8);
     radar.windyFor = { lat: p.lat, lon: p.lon };
   }
@@ -898,13 +915,13 @@
       radarEls.note.textContent = 'Offline';
       return;
     }
-    getPosition().then(function (p) {
-      if (!p) {
+    getPosition().then(function (got) {
+      /* v32: with no fresh fix, keep going on the last known position (or Waterbury) instead of leaving Windy blank */
+      var p = radarWhere(got);
+      if (!got && !validPos(pos)) {
         radarEls.note.hidden = false;
         radarEls.note.textContent = posState === 'denied' ? 'Location off · tap' : 'Finding you… · tap';
-        return;
-      }
-      radarEls.note.hidden = true;
+      } else radarEls.note.hidden = true;
       var theme = hooks.theme();
       var stale = Date.now() - radar.builtAt > 5 * 60 * 1000;
       var jobs = [refreshWeather(p)];
@@ -931,6 +948,7 @@
     radarEls.windy = $('windy');
     radarEls.modes = Array.prototype.slice.call(document.querySelectorAll('#radar-mode button'));
     radar.mode = readMode();
+    if (radar.mode === 'windy') updateWindy(null);
     radarEls.modes.forEach(function (b) {
       b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
     });

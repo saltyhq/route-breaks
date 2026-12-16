@@ -29,6 +29,7 @@
     Object.keys(panes).forEach(function (k) { panes[k].hidden = k !== name; });
     try { localStorage.setItem(TAB_KEY, name); } catch (err) { /* ignore */ }
     scroller.scrollTop = 0;
+    if (isOpen) setSide(name);
     emit();
   }
 
@@ -37,9 +38,15 @@
     return Boolean(n && (n.classList.contains('is-drawer-open') || n.classList.contains('is-pulling') || n.classList.contains('is-open')));
   }
 
+  /* v32: Logbook slides in from the left, Settings from the right */
+  function setSide(tab) {
+    root.classList.toggle('book-right', tab === 'set');
+  }
+
   function setOpen(next, tab) {
     if (next && nearBusy()) return;
     isOpen = Boolean(next);
+    if (isOpen) setSide(tab || RouteBookTab());
     if (tab) setTab(tab);
     book.style.transform = '';
     book.classList.remove('is-dragging');
@@ -55,6 +62,12 @@
 
   var g = null;
   var EXCLUDE = '.map, .windy, input, textarea, select, .near-drawer, .chart, .brk-slider, .brk-opts';
+
+  function RouteBookTab() {
+    var t = 'log';
+    tabs.forEach(function (b) { if (b.classList.contains('is-on')) t = b.getAttribute('data-tab'); });
+    return t;
+  }
 
   function start(ev, mode) {
     if (ev.touches.length !== 1) { g = null; return; }
@@ -72,8 +85,17 @@
     if (g.lock == null) {
       if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
       var horizontal = Math.abs(dx) > Math.abs(dy) * 1.4;
-      var right = g.mode === 'open' ? dx > 0 : dx < 0;
-      if (!horizontal || !right || nearBusy()) { g = null; return; }
+      if (!horizontal || nearBusy()) { g = null; return; }
+      if (g.mode === 'open') {
+        /* v32: finger to the right opens the Logbook, finger to the left opens Settings */
+        g.tab = dx > 0 ? 'log' : 'set';
+        setSide(g.tab);
+        setTab(g.tab);
+      } else {
+        var fromRight = root.classList.contains('book-right');
+        /* back: Logbook leaves to the left, Settings leaves to the right */
+        if (fromRight ? dx < 0 : dx > 0) { g = null; return; }
+      }
       g.lock = 'h';
       root.classList.add('h-swipe');
       book.classList.add('is-dragging');
@@ -81,7 +103,9 @@
     if (ev.cancelable) ev.preventDefault();
     var w = window.RBSide.w();
     g.dx = dx;
-    var x = g.mode === 'open' ? Math.min(0, -w + Math.max(0, dx)) : Math.min(0, dx);
+    var x;
+    if (g.mode === 'open') x = g.tab === 'set' ? Math.max(0, w + Math.min(0, dx)) : Math.min(0, -w + Math.max(0, dx));
+    else x = root.classList.contains('book-right') ? Math.max(0, dx) : Math.min(0, dx);
     book.style.transform = 'translate3d(' + x + 'px,0,0)';
     if (g.mode === 'open') book.style.visibility = 'visible';
   }
@@ -96,8 +120,8 @@
     root.classList.remove('h-swipe');
     if (lock !== 'h') return;
     book.style.visibility = '';
-    if (mode === 'open') setOpen(dx > 60 || (fast && dx > 30));
-    else setOpen(!(dx < -60 || (fast && dx < -30)));
+    if (mode === 'open') setOpen(Math.abs(dx) > 60 || (fast && Math.abs(dx) > 30));
+    else setOpen(!(Math.abs(dx) > 60 || (fast && Math.abs(dx) > 30)));
   }
 
   var main = document.querySelector('.app');
@@ -109,7 +133,7 @@
     n.addEventListener('touchcancel', end, { passive: true });
   });
 
-  openBtn.addEventListener('click', function () { setOpen(true); });
+  openBtn.addEventListener('click', function () { setOpen(true, 'log'); });
   closeBtn.addEventListener('click', function () { setOpen(false); });
   tabs.forEach(function (b) { b.addEventListener('click', function () { setTab(b.getAttribute('data-tab')); }); });
   document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && isOpen) setOpen(false); });

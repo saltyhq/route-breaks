@@ -51,7 +51,6 @@
     theme: document.getElementById('theme'),
     sound: document.getElementById('sound'),
     segShift: Array.prototype.slice.call(document.querySelectorAll('#seg-shift [data-v]')),
-    segDelay: Array.prototype.slice.call(document.querySelectorAll('#seg-delay [data-v]')),
     settings: document.getElementById('settings'),
     toGo: document.getElementById('to-go'),
     toGoSub: document.getElementById('to-go-sub'),
@@ -312,7 +311,6 @@
 
   function renderSegs() {
     els.segShift.forEach(function (b) { b.classList.toggle('is-on', Number(b.getAttribute('data-v')) === state.shiftHours); });
-    els.segDelay.forEach(function (b) { b.classList.toggle('is-on', Number(b.getAttribute('data-v')) === state.delayMinutes); });
   }
 
   /* v21: break chips and To go follow the clock. A future break's stop is projected from the
@@ -408,6 +406,29 @@
     var plan = getPlan();
     app.classList.toggle('has-plan', Boolean(plan));
     var target = plan ? BP.nextTarget(plan, minutes) : null;
+    /* v32: a break he already took (GPS logged it) is not the next break, even if its planned time is still ahead */
+    if (target && loadedToday() && globalThis.RouteMap && RouteMap.snapshot) {
+      var takenKinds = { 1: 0, 2: 0, 3: 0 };
+      try {
+        var pk = (RouteMap.snapshot().parks || []);
+        var n15 = pk.filter(function (x) { return x.kind === 'break'; }).length;
+        var nL = pk.filter(function (x) { return x.kind === 'lunch'; }).length;
+        var off = state.breakOff || [];
+        var b1Taken = off[0] || n15 >= 1;
+        var b2Taken = off[1] || n15 >= (off[0] ? 1 : 2);
+        takenKinds = { 1: b1Taken, 2: b2Taken, 3: nL >= 1 };
+      } catch (err) { /* ignore */ }
+      if (target.phase !== 'done' && target.event.kind === 'break' && takenKinds[target.event.index]) {
+        var laterB = plan.breaks.filter(function (b) { return !b.off && b.index > target.event.index && !takenKinds[b.index]; })[0];
+        if (laterB) {
+          target = { phase: 'countdown', remaining: laterB.atMinutes - minutes, now: minutes,
+            event: { kind: 'break', index: laterB.index, atMinutes: laterB.atMinutes, afterStop: laterB.afterStop, stopsLeft: laterB.stopsLeft, stopsToNext: laterB.stopsToNext } };
+        } else {
+          target = { phase: 'countdown', remaining: plan.endMinutes - minutes, now: minutes, event: { kind: 'end', index: 4, atMinutes: plan.endMinutes } };
+          if (target.remaining < 0) target = BP.nextTarget(plan, minutes);
+        }
+      }
+    }
     var parts = BP.countdownParts(target);
     els.now.className = 'now tone-' + BP.toneFor(target);
     els.count.textContent = parts.count;
@@ -427,26 +448,36 @@
       return;
     }
 
+    var lb = globalThis.RouteMap && RouteMap.liveBreak ? RouteMap.liveBreak() : null;
+    if (lb && loadedToday()) {
+      els.kicker.textContent = lb.label;
+      els.count.textContent = 'On break';
+      els.count.classList.add('is-wide');
+      els.unit.hidden = true;
+      els.when.textContent = 'Since ' + BP.formatClock(new Date(lb.arr).getHours() * 60 + new Date(lb.arr).getMinutes()).text;
+      els.meta.textContent = '';
+    }
     var event = target.event;
+    var onBreak = Boolean(lb && loadedToday());
     var whenClock = BP.formatClock(event.atMinutes);
     var proj = quarterBreakStops(plan);
     var goal = event.kind === 'end' ? plan.stops : (proj ? proj[event.index - 1] : event.afterStop);
     if (target.phase === 'done') {
-      els.kicker.textContent = 'Shift';
-      els.when.textContent = 'Over at ' + BP.formatClock(plan.endMinutes).text;
-      els.meta.textContent = plan.stops + ' stops';
+      if (!onBreak) els.kicker.textContent = 'Shift';
+      if (!onBreak) els.when.textContent = 'Over at ' + BP.formatClock(plan.endMinutes).text;
+      if (!onBreak) els.meta.textContent = plan.stops + ' stops';
       goal = plan.stops;
     } else if (event.kind === 'end') {
-      els.kicker.textContent = 'Shift end';
-      els.when.textContent = whenClock.text;
-      els.meta.textContent = '';
+      if (!onBreak) els.kicker.textContent = 'Shift end';
+      if (!onBreak) els.when.textContent = whenClock.text;
+      if (!onBreak) els.meta.textContent = '';
     } else {
-      els.kicker.textContent = 'Break ' + event.index;
-      els.when.textContent = whenClock.text + ' · stop ' + goal;
+      if (!onBreak) els.kicker.textContent = 'Break ' + event.index;
+      if (!onBreak) els.when.textContent = whenClock.text + ' · stop ' + goal;
       var later = plan.breaks.some(function (b) { return !b.off && b.index > event.index; });
       var leg = later ? event.stopsToNext + ' to next' : event.stopsToNext + ' to finish';
       var prefix = target.now < plan.firstStopMinutes ? 'Stop 1 ~' + BP.formatClock(plan.firstStopMinutes).text + ' · ' : '';
-      els.meta.textContent = prefix + event.stopsLeft + ' left after · ' + leg;
+      if (!onBreak) els.meta.textContent = prefix + event.stopsLeft + ' left after · ' + leg;
     }
 
     var done = state.currentStop == null ? 0 : state.currentStop;
@@ -462,7 +493,7 @@
     }
     els.pace.hidden = true;
     renderTracking(plan);
-    document.title = titleFor(parts, target);
+    document.title = onBreak ? 'On break · Route Breaks' : titleFor(parts, target);
     maybeAskRe();
   }
 
@@ -510,6 +541,7 @@
         startSet: startSet, loadedAt: loaded ? state.loadedAt : null,
         done: state.currentStop == null ? 0 : state.currentStop,
         firstStop: Boolean(state.firstStop),
+        breakOff: state.breakOff,
         packages: state.packages, totalStops: state.stops,
         sched: scheduleFor(plan)
       });
@@ -1886,14 +1918,6 @@
         renderAll();
       });
     });
-    els.segDelay.forEach(function (b) {
-      b.addEventListener('click', function () {
-        state.delayMinutes = Number(b.getAttribute('data-v'));
-        persist();
-        renderSegs();
-        renderAll();
-      });
-    });
     els.formUrl.addEventListener('input', function () {
       state.formUrl = els.formUrl.value.trim();
       persist();
@@ -2110,6 +2134,7 @@
     if (globalThis.RouteMap) {
       RouteMap.init({
         onChange: logToday,
+        onLiveBreak: function () { renderNow(); },
         onDelivery: function (delta) {
           var plan = getPlan();
           if (!plan) return;

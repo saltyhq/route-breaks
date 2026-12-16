@@ -156,12 +156,55 @@
 
   /* ---------- auto-stop engine ---------- */
 
+  /* v32: under 20 s ignored, 20 s to 7 min = delivery stop, 7 min or more = a break.
+     Which break (15, lunch) or a parked stop is decided in applyEvent from the breaks already taken. */
+  var BREAK_AFTER_S = 420;
+  var LUNCH_AFTER_S = 1380;
   function classify(dwellSec) {
     if (dwellSec < C.ARRIVE_S) return null;
-    if (dwellSec < C.DELIVERY_MAX_S) return 'delivery';
-    if (dwellSec < C.PARK_MAX_S) return 'park';
-    if (dwellSec < C.BREAK_MAX_S) return 'break';
-    return 'lunch';
+    if (dwellSec < BREAK_AFTER_S) return 'delivery';
+    return 'break';
+  }
+
+  /*
+   * v32: the break a stationary stop of dwellSec belongs to, or null when it is not a break.
+   * Next untaken = an enabled 15 not yet taken, else lunch if not taken. Lunch wins at 23 min or more
+   * when it is still untaken. Past the 3-break cap (or nothing left) it is a parked stop.
+   */
+  function breakKindFor(day, dwellSec, off) {
+    if (!(dwellSec >= BREAK_AFTER_S)) return null;
+    var o = off || [];
+    var parks = (day && day.parks) || [];
+    var c = breakCounts(parks);
+    if (c.all >= BREAK_MAX.all) return 'park';
+    var fifteensLeft = (o[0] ? 0 : 1) + (o[1] ? 0 : 1) - c.break;
+    var lunchLeft = c.lunch < 1;
+    if (dwellSec >= LUNCH_AFTER_S && lunchLeft) return 'lunch';
+    if (fifteensLeft > 0) return 'break';
+    /* both 15s taken/off and under 23 min: an extra stop, logged as parked */
+    return 'park';
+  }
+
+  function parksOf(day) { return (day && day.parks) || []; }
+  function c0(parks) { return breakCounts(parks).break; }
+
+  /* Live view while he is still sitting there: null, or { kind, label, since } */
+  function liveBreak(day, nowMs, off) {
+    var eng = day && day.eng;
+    if (!eng || !eng.stop) return null;
+    var dwell = liveDwell(eng, nowMs);
+    var kind = breakKindFor(day, dwell, off);
+    if (!kind || kind === 'park') return null;
+    var o = off || [];
+    var label;
+    if (kind === 'lunch') label = 'Lunch';
+    else {
+      /* the next untaken enabled 15, in route order */
+      var taken = c0(parksOf(day));
+      var idx = !o[0] && taken < 1 ? 1 : 2;
+      label = 'Break ' + idx;
+    }
+    return { kind: kind, label: label, dwellSec: dwell, arr: eng.stop.arr };
   }
 
   function newEngine() {
@@ -341,6 +384,9 @@
    * Applies an engine event to the day. Returns the change for the app:
    * { deliveries: +1 / -1 / 0, breakEntry: { type: 15|30, start, end } | null, removedBreak }
    */
+  var breakOff = [false, false];
+  function setBreakOff(o) { breakOff = Array.isArray(o) ? [o[0] === true, o[1] === true] : [false, false]; }
+
   function applyEvent(day, ev, places) {
     var out = { deliveries: 0, breakEntry: null, removedBreakStart: null, record: null };
     if (!ev) return out;
@@ -365,6 +411,11 @@
       return out;
     }
     var kind = ev.kind;
+    /* v32: 7+ min stops become the next untaken break (lunch at 23+ when untaken) */
+    if (kind === 'break' || kind === 'lunch' || kind === 'park') {
+      var bk = breakKindFor(day, rec.dwell, breakOff);
+      kind = bk || 'park';
+    }
     /* v29: a 4th break (or a 2nd lunch) is just a parked stop */
     if ((kind === 'lunch' || kind === 'break') && !breakRoom(day.parks, kind)) kind = 'park';
     var p = { kind: kind, arr: rec.arr, dep: rec.dep, dwell: rec.dwell, lat: rec.lat, lon: rec.lon, place: '' };
@@ -882,6 +933,10 @@
     pathMeters: pathMeters,
     formatMiles: formatMiles,
     classify: classify,
+    breakKindFor: breakKindFor,
+    liveBreak: liveBreak,
+    setBreakOff: setBreakOff,
+    breakOffNow: function () { return breakOff; },
     newEngine: newEngine,
     engineStep: engineStep,
     liveDwell: liveDwell,
