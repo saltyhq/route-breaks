@@ -242,7 +242,7 @@ var cacheEntry = { at: 1000000, lat: 41.5582, lon: -73.0515 };
 assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 9 * 60000), true);
 assert.equal(g.cacheFresh(cacheEntry, 41.5582, -73.0515, 1000000 + 11 * 60000), false);
 assert.equal(g.cacheFresh(cacheEntry, 41.5700, -73.0515, 1000000 + 60000), false);
-assert.equal(g.cacheFresh(cacheEntry, 41.5640, -73.0515, 1000000 + 60000), true);
+assert.equal(g.cacheFresh(cacheEntry, 41.5600, -73.0515, 1000000 + 60000), true); /* v33: refresh after ~320 m */
 assert.equal(g.cacheFresh(cacheEntry, 41.5670, -73.0515, 1000000 + 60000), false);
 assert.equal(g.NEAR_CACHE_MS, 10 * 60 * 1000);
 
@@ -418,7 +418,7 @@ assert.ok(rvLow.every(function (t) { return t.z === 6 && t.size === 256; }));
 var rvHigh = g.radarTileGrid(41.5582, -73.0515, 10, 412, 160);
 assert.ok(rvHigh.length >= 1 && rvHigh.every(function (t) { return t.z === g.RV_MAX_ZOOM && t.z <= 7 && t.size === 256 * 8; }), JSON.stringify(rvHigh));
 assert.ok(rvHigh.some(function (t) { return t.left <= 206 && t.left + t.size > 206 && t.top <= 80 && t.top + t.size > 80; }));
-assert.equal(g.windyEmbedUrl(41.5582, -73.0515), 'https://embed.windy.com/embed.html?type=map&location=coordinates&metricRain=in&metricTemp=f&metricWind=mph&zoom=8&overlay=radar&product=radar&level=surface&lat=41.5582&lon=-73.0515&marker=true');
+assert.equal(g.windyEmbedUrl(41.5582, -73.0515), 'https://embed.windy.com/embed.html?type=map&location=coordinates&metricRain=in&metricTemp=f&metricWind=mph&zoom=8&overlay=radar&product=radar&level=surface&lat=41.5582&lon=-73.0515');
 ['geo.js', 'extras.js'].forEach(function (f) {
   assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /mesonet|nexrad|iastate/i);
 });
@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v32/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v33/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -1175,6 +1175,84 @@ var RL = require('../route-log.js');
   var nAll = BP.breakNow(all, slots, all.breaks[0].atMinutes - 5 > 0 ? 655 : 655, { taken: [false, false, false] });
   var nOff = BP.breakNow(o1, slots, 655, { taken: [false, false, false] });
   if (nOff) assert.notEqual(nOff.index, 1);
+})();
+
+/* ---------- v33: live stop completion at 40 s ---------- */
+(function () {
+  var T0 = Date.parse('2026-12-17T09:00:00-05:00');
+  var north = function (m) { return m / 111320; };
+  function drive(day, t, m, sec) { return { t: t, m: m }; }
+  /* feeds a route: returns done counted, including live counts; ticks liveDoneStep every 5 s while sitting */
+  function play(steps, opts) {
+    opts = opts || {};
+    RL.setBreakOff(opts.off || [false, false]);
+    var day = RL.emptyDay('2026-12-17');
+    day.eng = RL.newEngine();
+    var t = T0, m = 0, done = 0, log = [];
+    function fix(mm, sp) {
+      var r = { t: t, lat: 41.55 + north(mm), lon: -73.03, acc: 8, speed: sp };
+      var res = RL.engineStep(day.eng, r);
+      if (res.event) done += RL.applyEvent(day, res.event, []).deliveries;
+    }
+    steps.forEach(function (st) {
+      if (st.reload) { day = RL.cleanDay(JSON.parse(JSON.stringify(day)), '2026-12-17'); return; }
+      if (st.drive) { for (var s = 0; s < st.drive; s += 4) { t += 4000; m += 40; fix(m, 10); } }
+      if (st.stay) {
+        for (var s2 = 0; s2 < st.stay; s2 += 5) {
+          t += 5000; fix(m, 0);
+          done += RL.liveDoneStep(day, t);
+          if (st.check) st.check(Math.round((t - (day.eng.stop ? day.eng.stop.arr : t)) / 1000), done, day);
+        }
+      }
+      if (st.mark) log.push(done);
+    });
+    return { day: day, done: done, log: log };
+  }
+  /* 60 s stop: counted at 40 s, not again on departure */
+  var seen = {};
+  var a = play([{ drive: 300 }, { stay: 60, check: function (dw, done) { seen[dw >= 40 ? 'after' : 'before'] = done; } }, { drive: 200 }]);
+  assert.equal(seen.before, 0, 'not counted before 40 s');
+  assert.equal(seen.after, 1, 'counted live at 40 s');
+  assert.equal(a.done, 1, 'no double count on departure, done=' + a.done);
+  assert.equal(a.day.stops.length, 1);
+  /* 30 s quick stop counts on departure */
+  var b = play([{ drive: 300 }, { stay: 30 }, { drive: 200 }]);
+  assert.equal(b.done, 1, 'quick stop counts on departure');
+  /* 15 s ignored */
+  var c = play([{ drive: 300 }, { stay: 12 }, { drive: 200 }]);
+  assert.equal(c.done, 0);
+  /* 9 min: counted at 40 s, rolled back when it becomes a live break, stays 0 after departure */
+  var marks = [];
+  var d = play([{ drive: 300 }, { stay: 9 * 60, check: function (dw, done) { if (dw >= 60 && dw < 400) marks.push(done); if (dw >= 430) marks.push('late' + done); } }, { drive: 200 }]);
+  assert.ok(marks.indexOf(1) >= 0, 'counted while under 7 min');
+  assert.ok(marks.indexOf('late0') >= 0 && marks.indexOf('late1') < 0, 'rolled back at 7 min ' + marks.join(','));
+  assert.equal(d.done, 0, 'break not a delivery');
+  assert.equal(d.day.parks[0].kind, 'break');
+  /* reload while stopped past 40 s: no double count */
+  var e = play([{ drive: 300 }, { stay: 60 }, { reload: true }, { stay: 30 }, { drive: 200 }]);
+  assert.equal(e.done, 1, 'reload keeps one count, done=' + e.done);
+  /* two stops */
+  var f = play([{ drive: 300 }, { stay: 60 }, { drive: 200 }, { stay: 90 }, { drive: 200 }, { stay: 30 }, { drive: 200 }]);
+  assert.equal(f.done, 3, 'three stops ' + f.done);
+  console.log('v33 live stop completion tests passed');
+})();
+
+/* ---------- v33: rebalance remaining breaks (plan math) ---------- */
+(function () {
+  var BP = require('../break-plan.js');
+  var plan = BP.buildPlan({ stops: 200, startMinutes: 450, shiftHours: 10, firstStopOffsetMinutes: 45 });
+  var on = plan.breaks.filter(function (b) { return !b.off; }).sort(function (a, b) { return a.atMinutes - b.atMinutes; });
+  assert.deepEqual(on.map(function (b) { return b.index; }), [1, 2, 3], 'chronological order Break 1, Break 2, Lunch');
+  /* Break 1 taken at stop 80, ended 11:40 (700). 120 stops left, 2 breaks left -> 3 chunks of 40 */
+  var anchorDone = 80, anchorEnd = 700;
+  var rest = on.slice(1);
+  var stops = rest.map(function (b, k) { return anchorDone + Math.round((200 - anchorDone) * (k + 1) / (rest.length + 1)); });
+  assert.deepEqual(stops, [120, 160]);
+  var times = rest.map(function (b, k) { return Math.round(anchorEnd + (plan.endMinutes - anchorEnd) * (k + 1) / (rest.length + 1)); });
+  assert.ok(times[0] > anchorEnd && times[1] > times[0] && times[1] < plan.endMinutes, 'times spaced ' + times);
+  var lw = BP.lunchWindow(450, 10);
+  assert.ok(lw.min === 570 && lw.max === 930, 'lunch window ' + JSON.stringify(lw));
+  console.log('v33 rebalance math checks passed');
 })();
 
 require('./dry.test.js');

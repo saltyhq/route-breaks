@@ -106,6 +106,8 @@
     }
     repairBreaks(d);
     if (raw.eng && typeof raw.eng === 'object') d.eng = raw.eng;
+    /* v33: a stop counted live at 40 s stays remembered across reloads */
+    if (raw.liveDone && typeof raw.liveDone === 'object' && num(raw.liveDone.arr)) d.liveDone = { arr: raw.liveDone.arr, counted: raw.liveDone.counted === true };
     /* v20 additions (absent in v19 days; filled in lazily) */
     if (Number.isInteger(raw.doneAtLoad) && raw.doneAtLoad >= 0) d.doneAtLoad = raw.doneAtLoad;
     if (Array.isArray(raw.doneLog)) d.doneLog = raw.doneLog.filter(function (x) { return Array.isArray(x) && num(x[0]) && num(x[1]); }).slice(-600);
@@ -384,6 +386,37 @@
    * Applies an engine event to the day. Returns the change for the app:
    * { deliveries: +1 / -1 / 0, breakEntry: { type: 15|30, start, end } | null, removedBreak }
    */
+  /* v33: a stop he has sat at for 40 s counts as done right away (before he drives off). */
+  var LIVE_DONE_S = 40;
+
+  /*
+   * Keeps day.liveDone = { arr, counted } in step with the stop in progress. Returns the change in Done:
+   * +1 when the current stop reaches 40 s, -1 when that stop turns into a live break/lunch/parked stop (7+ min),
+   * 0 otherwise. The flag lives on the day, so a reload never counts the same stop twice.
+   */
+  function liveDoneStep(day, nowMs, off) {
+    if (!day) return 0;
+    var eng = day.eng;
+    var stop = eng && eng.stop;
+    var ld = day.liveDone;
+    if (!stop) {
+      /* the stop closed: applyEvent already settled it (or it is about to) */
+      return 0;
+    }
+    var dwell = liveDwell(eng, nowMs);
+    if (ld && ld.arr !== stop.arr) ld = day.liveDone = null;
+    if (!ld) {
+      if (dwell < LIVE_DONE_S || dwell >= BREAK_AFTER_S) return 0;
+      day.liveDone = { arr: stop.arr, counted: true };
+      return 1;
+    }
+    if (ld.counted && dwell >= BREAK_AFTER_S) {
+      var kind = breakKindFor(day, dwell, off || breakOff);
+      if (kind) { ld.counted = false; return -1; }
+    }
+    return 0;
+  }
+
   var breakOff = [false, false];
   function setBreakOff(o) { breakOff = Array.isArray(o) ? [o[0] === true, o[1] === true] : [false, false]; }
 
@@ -400,13 +433,19 @@
         day.parks.pop();
         if (lastPark.kind === 'break' || lastPark.kind === 'lunch') out.removedBreakStart = lastPark.arr;
       }
+      if (day.liveDone) { ev.liveMerged = day.liveDone.counted ? 'counted' : 'rolled'; day.liveDone = null; }
       ev = { type: ev.kind, kind: ev.kind, rec: rec };
-      if (!ev.kind) return out;
+      if (!ev.kind) { if (preCounted) out.deliveries -= 1; return out; }
     }
+    /* v33: was this stop already counted live at 40 s? */
+    var pre = day.liveDone && (day.liveDone.arr === rec.arr || ev.type === 'merge') ? day.liveDone : null;
+    if (pre) day.liveDone = null;
+    var preCounted = Boolean(pre && pre.counted);
+    if (ev.type === 'merge' && ev.liveMerged) preCounted = preCounted || ev.liveMerged === 'counted';
     if (ev.kind === 'delivery') {
       var s = { n: day.stops.length + 1, arr: rec.arr, dep: rec.dep, dwell: rec.dwell, lat: rec.lat, lon: rec.lon };
       day.stops.push(s);
-      out.deliveries += 1;
+      if (!preCounted) out.deliveries += 1;
       out.record = s;
       return out;
     }
@@ -425,6 +464,8 @@
       out.breakEntry = { type: kind === 'lunch' ? 30 : 15, start: rec.arr, end: rec.dep };
     }
     day.parks.push(p);
+    /* counted live at 40 s, but it turned out to be a break / lunch / parked stop: take it back */
+    if (preCounted) out.deliveries -= 1;
     out.record = p;
     return out;
   }
@@ -935,6 +976,8 @@
     classify: classify,
     breakKindFor: breakKindFor,
     liveBreak: liveBreak,
+    liveDoneStep: liveDoneStep,
+    LIVE_DONE_S: LIVE_DONE_S,
     setBreakOff: setBreakOff,
     breakOffNow: function () { return breakOff; },
     newEngine: newEngine,

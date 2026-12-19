@@ -46,7 +46,7 @@
 
   /* ---------- places ---------- */
 
-  var FOOD_AMENITY = /^(restaurant|fast_food|cafe|food_court|diner|ice_cream)$/;
+  var FOOD_AMENITY = /^(restaurant|fast_food|cafe|food_court|diner|ice_cream|pub|bar|biergarten)$/;
   var FOOD_SHOP = /^(deli|bakery|pastry|butcher)$/;
   var GROCERY_SHOP = /^(supermarket|grocery|convenience|greengrocer)$/;
 
@@ -64,7 +64,7 @@
     var at = '(around:' + r + ',' + lat + ',' + lon + ')';
     return '[out:json][timeout:20];(' +
       'nwr["amenity"="fuel"]' + at + ';' +
-      'nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|diner|ice_cream)$"]' + at + ';' +
+      'nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|diner|ice_cream|pub|bar|biergarten)$"]' + at + ';' +
       'nwr["shop"~"^(deli|bakery|pastry|butcher)$"]' + at + ';' +
       'nwr["shop"~"^(supermarket|grocery|convenience|greengrocer)$"]' + at + ';' +
       ');out center tags 1500;';
@@ -162,10 +162,10 @@
   }
 
   /* Candidates per category are the closest by straight line; routing then re-ranks them. */
-  var CANDIDATES = 10;
-  var NEAR_LIMIT = { food: 6, gas: 5, grocery: 5 };
+  var CANDIDATES = 14;
+  var NEAR_LIMIT = { food: 10, gas: 5, grocery: 5 };
   var NEAR_CACHE_MS = 10 * 60 * 1000;
-  var NEAR_MOVE_MILES = 0.5;
+  var NEAR_MOVE_MILES = 0.2; /* v33: ~320 m */
 
   function groupPlaces(places, lat, lon, perCat) {
     var limit = perCat || CANDIDATES;
@@ -438,7 +438,7 @@
   function windyEmbedUrl(lat, lon, zoom) {
     return 'https://embed.windy.com/embed.html?type=map&location=coordinates&metricRain=in&metricTemp=f&metricWind=mph' +
       '&zoom=' + (zoom || 8) + '&overlay=radar&product=radar&level=surface' +
-      '&lat=' + Number(lat).toFixed(4) + '&lon=' + Number(lon).toFixed(4) + '&marker=true';
+      '&lat=' + Number(lat).toFixed(4) + '&lon=' + Number(lon).toFixed(4);
   }
 
   /* Esri Canvas gray maps: free, no key, light and dark. (CARTO now needs an API key.) */

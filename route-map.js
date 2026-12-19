@@ -241,6 +241,17 @@
     return chk.hint;
   }
 
+  /* v33: count a stop live at 40 s; take it back if it becomes a break */
+  function settleLiveDone() {
+    if (!inited || !active() || !RL.liveDoneStep) return;
+    var delta = RL.liveDoneStep(today(), Date.now(), RL.breakOffNow());
+    if (delta) {
+      hooks.onDelivery(delta);
+      save(true);
+      queueRender();
+    }
+  }
+
   var noteText = '';
   var liveBreakShown = false;
 
@@ -268,6 +279,7 @@
       paceTone = '';
     }
     if (liveBreakShown !== Boolean(lb)) { liveBreakShown = Boolean(lb); if (hooks.onLiveBreak) hooks.onLiveBreak(); }
+    settleLiveDone();
     if (els.pill.textContent !== text) els.pill.textContent = text;
     var tone = paceTone ? paceTone : !st.startSet || !st.loaded ? 'idle' : st.gps === 'off' || st.gps === 'unsupported' ? 'off' : st.gps !== 'ok' ? 'seek' : st.atStop ? 'stop' : text === 'Check count?' ? 'check' : 'auto';
     els.pill.setAttribute('data-tone', tone);

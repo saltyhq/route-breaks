@@ -19,7 +19,8 @@
   var OVERPASS = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.private.coffee/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
   ];
 
   var hooks = { onSun: function () {}, theme: function () { return 'night'; }, sound: function () { return false; } };
@@ -119,6 +120,8 @@
         body: body
       }).then(function (json) {
         if (!json || !Array.isArray(json.elements)) throw new Error('bad overpass');
+        /* v33: a mirror that timed out or failed answers 200 with a remark and no (or partial) elements */
+        if (json.remark && /error|timed out/i.test(String(json.remark))) throw new Error('overpass remark');
         return G.parseOverpass(json);
       });
     });
@@ -180,7 +183,9 @@
   function loadNearby(force) {
     if (near.loading) return;
     var online = navigator.onLine !== false;
-    getPosition(force).then(function (p) {
+    getPosition(force).then(function (got) {
+      /* v33: no fresh fix -> use the last known position (route tracking keeps it current) */
+      var p = got || (validPos(pos) ? pos : (validPos(readJson(POS_KEY)) ? readJson(POS_KEY) : null));
       if (!p) {
         near.status = posState === 'denied' ? 'Location is off. Allow it in Settings > Safari.' : 'No location yet.';
         renderNearby();
@@ -564,6 +569,17 @@
         none.textContent = 'None found nearby';
         el.list.appendChild(none);
       }
+    }
+    /* v33: OpenStreetMap never lists everything; one quiet link to the full list on Google Maps */
+    if (near.tab === 'food' && groups && !near.loading) {
+      var here = validPos(near.data) ? near.data : (validPos(pos) ? pos : null);
+      var more = document.createElement('a');
+      more.className = 'near-more';
+      more.href = 'https://www.google.com/maps/search/restaurants' + (here ? '/@' + Number(here.lat).toFixed(5) + ',' + Number(here.lon).toFixed(5) + ',15z' : '');
+      more.target = '_blank';
+      more.rel = 'noopener noreferrer';
+      more.textContent = 'More on Google Maps';
+      el.list.appendChild(more);
     }
     el.status.textContent = near.status;
     el.status.hidden = !near.status;

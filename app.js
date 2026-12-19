@@ -259,14 +259,85 @@
 
   function getPlan() {
     if (state.stops == null || state.startMinutes == null) return null;
-    return BP.buildPlan({
+    return rebalancePlan(BP.buildPlan({
       stops: state.stops,
       startMinutes: state.startMinutes,
       shiftHours: state.shiftHours,
       firstStopOffsetMinutes: state.delayMinutes,
       breakTimes: brkOverrides(),
       breakOff: state.breakOff
+    }));
+  }
+
+  /*
+   * v33: once a break is taken, spread the breaks still to come evenly over what is left
+   * (from where and when that break ended to the last stop and shift end). Lunch stays inside its legal window.
+   * Only for even spacing (Quarters); Custom times and Max Dryness placements are left alone.
+   */
+  function evenSpacing() {
+    if (state.breakMode === 'custom') return false;
+    var ov = brkOverrides();
+    return !ov.some(function (v) { return typeof v === 'number'; });
+  }
+  function takenBreaks() {
+    if (!loadedToday() || !globalThis.RouteMap || !RouteMap.snapshot) return [];
+    var d;
+    try { d = RouteMap.snapshot(); } catch (err) { return []; }
+    var RL0 = globalThis.RouteLog;
+    return ((d && d.parks) || []).filter(function (p) { return p.kind === 'break' || p.kind === 'lunch'; }).map(function (p) {
+      var e = new Date(p.dep || p.arr);
+      return { kind: p.kind, arr: p.arr, dep: p.dep || p.arr, endMin: e.getHours() * 60 + e.getMinutes(), done: RL0.doneAt(d, p.dep || p.arr) };
+    }).sort(function (a, b) { return a.arr - b.arr; });
+  }
+  /* marks plan.breaks[i].taken and returns the rebalance anchor { done, endMin } or null */
+  function rebalanceInfo(plan) {
+    plan.breaks.forEach(function (b) { b.taken = false; });
+    var taken = takenBreaks();
+    /* v33: while a break is in progress (live, 7+ min), treat it as taken so the next break already shows its rebalanced target */
+    try {
+      var lb = globalThis.RouteMap && RouteMap.liveBreak ? RouteMap.liveBreak() : null;
+      if (lb && loadedToday()) {
+        var n = new Date();
+        taken = taken.concat([{ kind: lb.kind, arr: lb.arr, dep: Date.now(), endMin: n.getHours() * 60 + n.getMinutes(), done: state.currentStop == null ? 0 : state.currentStop, live: true }]);
+      }
+    } catch (err) { /* ignore */ }
+    if (!taken.length) return null;
+    var n15 = 0;
+    var off = state.breakOff || [];
+    taken.forEach(function (t) {
+      if (t.kind === 'lunch') { plan.breaks[2].taken = true; return; }
+      n15 += 1;
+      if (!off[0] && n15 === 1) plan.breaks[0].taken = true;
+      else plan.breaks[1].taken = true;
     });
+    var last = taken[taken.length - 1];
+    return { done: Math.max(0, last.done || 0), endMin: last.endMin };
+  }
+  function rebalancePlan(plan) {
+    if (!plan) return plan;
+    var anchor = rebalanceInfo(plan);
+    plan.rebalance = null;
+    if (!anchor || !evenSpacing()) return plan;
+    var order = plan.breaks.filter(function (b) { return !b.off; }).sort(function (a, b) { return a.atMinutes - b.atMinutes; });
+    var lastTakenPos = -1;
+    order.forEach(function (b, i) { if (b.taken) lastTakenPos = i; });
+    if (lastTakenPos < 0) return plan;
+    /* untaken breaks that come after the last taken one; an earlier untaken break stays where it is (overdue) */
+    var rest = order.slice(lastTakenPos + 1).filter(function (b) { return !b.taken; });
+    if (!rest.length) return plan;
+    var chunks = rest.length + 1;
+    var span = plan.endMinutes - anchor.endMin;
+    if (span <= 0) return plan;
+    var lw = BP.lunchWindow(plan.startMinutes, plan.shiftHours);
+    rest.forEach(function (b, k) {
+      var t = anchor.endMin + span * (k + 1) / chunks;
+      if (b.index === 3) t = Math.min(lw.max, Math.max(lw.min, t));
+      b.atMinutes = Math.round(t);
+    });
+    /* keep order: a later break stays after an earlier one */
+    for (var i = 1; i < rest.length; i += 1) if (rest[i].atMinutes < rest[i - 1].atMinutes) rest[i].atMinutes = rest[i - 1].atMinutes;
+    plan.rebalance = { done: anchor.done, stopsLeft: Math.max(0, plan.stops - anchor.done), rest: rest.map(function (b) { return b.index; }) };
+    return plan;
   }
 
   /* v30: which of the three breaks are on (lunch always is) */
@@ -331,6 +402,13 @@
     }
     /* equal shares across the breaks that are on: 3 breaks = quarters, 2 = thirds, lunch only = halves */
     idx.forEach(function (i, k) { out[i] = Math.min(plan.stops, Math.round(plan.stops * (k + 1) / (n + 1))); });
+    /* v33: after a taken break, the breaks still to come split what is left evenly */
+    if (plan.rebalance) {
+      var rb = plan.rebalance;
+      rb.rest.forEach(function (index, k) {
+        out[index - 1] = Math.min(plan.stops, rb.done + Math.round(rb.stopsLeft * (k + 1) / (rb.rest.length + 1)));
+      });
+    }
     return out;
   }
   globalThis.RBBreakStops = function () { return quarterBreakStops(getPlan()); };
@@ -2143,8 +2221,9 @@
           persist();
           logToday();
           renderNow();
+          renderPlan();
         },
-        onBreak: function (entry) { addBreakToHistory(shiftDateForLog(), entry); },
+        onBreak: function (entry) { addBreakToHistory(shiftDateForLog(), entry); renderPlan(); },
         onBreakRemoved: function (start) {
           var date = shiftDateForLog();
           shifts.forEach(function (e) { if (e.date === date) e.breaks = e.breaks.filter(function (b) { return b.start !== start; }); });
