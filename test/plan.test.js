@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v33/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v34/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -1253,6 +1253,18 @@ var RL = require('../route-log.js');
   var lw = BP.lunchWindow(450, 10);
   assert.ok(lw.min === 570 && lw.max === 930, 'lunch window ' + JSON.stringify(lw));
   console.log('v33 rebalance math checks passed');
+})();
+
+/* ---------- v34: fixed 10-hour shift, no Shift row ---------- */
+(function () {
+  var html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  var app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.doesNotMatch(html, /seg-shift/, 'Shift row removed from Settings');
+  assert.doesNotMatch(html, />1[12]h</, 'no 11h/12h options');
+  assert.match(app, /base\.shiftHours = 10;/, 'saved 11h/12h ignored');
+  assert.match(app, /rts-warn/, 'RTS warning class');
+  assert.match(html, />v34</);
+  console.log('v34 shift tests passed');
 })();
 
 require('./dry.test.js');

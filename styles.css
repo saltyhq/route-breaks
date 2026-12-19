@@ -1793,3 +1793,7 @@ html.book-right.book-open .book { transform: none; }
 
 /* v33: quiet link under the Nearby food list */
 .near-more { display: block; margin: 10px 4px 2px; padding: 8px 0; text-align: center; font-size: 14px; font-weight: 600; color: var(--accent, #2f6fb3); text-decoration: none; }
+
+/* v34: Return to station warning, final hour before the 12-hour limit. Calm blue, subtle. */
+.now.rts-warn { box-shadow: inset 0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 28%, transparent); }
+.now.rts-warn .kicker { color: var(--accent); }

@@ -12,7 +12,9 @@
   var HISTORY_KEY = 'route-breaks.history';
   var RS = globalThis.RouteStats;
 
+  var migrateShift = false;
   var state = load();
+  if (migrateShift) persist(); /* v34: rewrite an old 11h/12h as 10h, keeping everything else */
   var shifts = loadShifts();
   var BRK_DUR = 460;
   var BRK_STAGGER = 60;
@@ -50,7 +52,6 @@
     alerts: document.getElementById('alerts'),
     theme: document.getElementById('theme'),
     sound: document.getElementById('sound'),
-    segShift: Array.prototype.slice.call(document.querySelectorAll('#seg-shift [data-v]')),
     settings: document.getElementById('settings'),
     toGo: document.getElementById('to-go'),
     toGoSub: document.getElementById('to-go-sub'),
@@ -113,7 +114,7 @@
     var base = {
       stops: null,
       startMinutes: null,
-      shiftHours: BP.DEFAULT_SHIFT_HOURS,
+      shiftHours: 10, /* v34: every shift is 10 hours */
       delayMinutes: BP.DEFAULT_FIRST_STOP_OFFSET,
       formUrl: DEFAULT_FORM_URL,
       wake: false,
@@ -142,10 +143,9 @@
       if (Number.isInteger(data.startMinutes) && data.startMinutes >= 0 && data.startMinutes < 1440) {
         base.startMinutes = data.startMinutes;
       }
-      /* Settings saved before v2 held the old 10h default; peak season starts fresh at 12h. */
-      if (data.ver >= 2 && typeof data.shiftHours === 'number' && data.shiftHours > 0 && data.shiftHours <= 18) {
-        base.shiftHours = data.shiftHours;
-      }
+      /* v34: every shift is 10 hours; an older saved 11h/12h is ignored (nothing else in the saved state changes) */
+      base.shiftHours = 10;
+      if (data.shiftHours !== 10) migrateShift = true;
       if (data.ver >= 2 && Number.isInteger(data.delayMinutes) && data.delayMinutes >= 0 && data.delayMinutes <= 180) {
         base.delayMinutes = data.delayMinutes;
       }
@@ -241,7 +241,7 @@
     if (params.get('shift')) {
       var hours = parseHours(params.get('shift'));
       if (hours != null) {
-        state.shiftHours = hours;
+        state.shiftHours = 10;
         persist();
       }
     }
@@ -381,7 +381,6 @@
   }
 
   function renderSegs() {
-    els.segShift.forEach(function (b) { b.classList.toggle('is-on', Number(b.getAttribute('data-v')) === state.shiftHours); });
   }
 
   /* v21: break chips and To go follow the clock. A future break's stop is projected from the
@@ -571,7 +570,45 @@
     }
     els.pace.hidden = true;
     renderTracking(plan);
-    document.title = onBreak ? 'On break · Route Breaks' : titleFor(parts, target);
+    /* v34: past the 10-hour shift with stops left: countdown to the 12-hour limit, then a Return to station warning */
+    var ot = false;
+    els.now.classList.remove('rts-warn');
+    if (!onBreak && loadedToday() && done < plan.stops) {
+      var sinceStart = minutes - plan.startMinutes;
+      if (sinceStart < -720) sinceStart += 1440; /* past midnight */
+      if (sinceStart >= 600) {
+        ot = true;
+        var limit = plan.startMinutes + 720;
+        var leftMin = Math.max(0, limit - plan.startMinutes - sinceStart);
+        var limitText = BP.formatClock(limit % 1440).text;
+        if (sinceStart >= 720) {
+          els.kicker.textContent = 'Return to station';
+          els.count.textContent = 'At limit';
+          els.count.classList.add('is-wide');
+          els.unit.hidden = true;
+          els.now.classList.add('rts-warn');
+        } else {
+          var rts = sinceStart >= 660;
+          els.kicker.textContent = rts ? 'Return to station' : 'Max shift';
+          var h = Math.floor(leftMin / 60), m = leftMin % 60;
+          if (leftMin >= 60) {
+            els.count.textContent = h + ':' + (m < 10 ? '0' : '') + m;
+            els.count.classList.add('is-wide');
+            els.unit.textContent = 'hr';
+            els.unit.hidden = false;
+          } else {
+            els.count.textContent = String(leftMin);
+            els.count.classList.remove('is-wide');
+            els.unit.textContent = 'min';
+            els.unit.hidden = false;
+          }
+          if (rts) els.now.classList.add('rts-warn');
+        }
+        els.when.textContent = limitText + (sinceStart >= 660 ? ' cutoff' : ' limit');
+        els.meta.textContent = '';
+      }
+    }
+    document.title = onBreak ? 'On break · Route Breaks' : ot ? els.kicker.textContent + ' · Route Breaks' : titleFor(parts, target);
     maybeAskRe();
   }
 
@@ -1988,14 +2025,6 @@
     els.combo.addEventListener('input', function () { lastSource = 'combo'; showError(''); });
     els.stops.addEventListener('input', function () { lastSource = 'split'; showError(''); });
     els.start.addEventListener('input', function () { lastSource = 'split'; showError(''); });
-    els.segShift.forEach(function (b) {
-      b.addEventListener('click', function () {
-        state.shiftHours = Number(b.getAttribute('data-v'));
-        persist();
-        renderSegs();
-        renderAll();
-      });
-    });
     els.formUrl.addEventListener('input', function () {
       state.formUrl = els.formUrl.value.trim();
       persist();
