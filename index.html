@@ -153,7 +153,7 @@
     <div class="cols">
     <div class="col-main">
     <section id="now" class="now tone-green" aria-labelledby="now-kicker">
-      <a id="spotify-link" class="spotify-link" href="spotify:" aria-label="Open Spotify"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="11" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.6 9.3c3.8-1.1 7.6-.7 10.8 1.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M7.3 12.6c3.1-.9 6.3-.5 8.9 1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M8 15.7c2.4-.7 4.9-.4 7 .8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></a>
+      <div id="audio-links" class="audio-links" aria-label="Music apps"></div>
       <p id="now-kicker" class="kicker">Next break</p>
       <p id="now-count" class="count">—</p>
       <p id="now-unit" class="unit"></p>
@@ -369,12 +369,18 @@
         <button type="button" id="reset-form" class="text-btn">Use DSP mileage form</button>
       </section>
 
+
+      <section class="card set-card music-card" id="music-card" aria-label="Music apps">
+        <div class="ma-head"><h2 class="card-title">Music apps</h2><span id="music-count" class="ma-count">1 / 3</span></div>
+        <div id="music-grid" class="music-grid" role="group" aria-label="Music apps, up to 3 on"></div>
+      </section>
+
       <footer class="dock">
         <button type="button" id="clear-day" class="btn clear-day">End</button>
         <a id="mileage" class="btn mileage" target="_blank" rel="noopener noreferrer"><svg class="van" viewBox="0 0 60 40" aria-hidden="true" focusable="false"><path d="M3 6h33v22H3z" fill="#F7F9FB"/><path d="M36 12h11l8 9v7H36z" fill="#F7F9FB"/><path d="M39 15h7l5 6h-12z" fill="#38BDF8"/><path d="M7 22c5 5 17 5 22 0" fill="none" stroke="#0284C7" stroke-width="2.6" stroke-linecap="round"/><path d="M26 20.2 31 21.2 27.4 25.2Z" fill="#0284C7"/><circle cx="13" cy="31" r="5" fill="#131921"/><circle cx="13" cy="31" r="2" fill="#8A99A8"/><circle cx="46" cy="31" r="5" fill="#131921"/><circle cx="46" cy="31" r="2" fill="#8A99A8"/></svg><span>Van Mileage Form</span></a>
         <a id="dispatch" class="btn dispatch" href="tel:+18602646116"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3.5l1.8 4.5-2.2 1.4a11 11 0 0 0 5.9 5.9l1.4-2.2L20 15.5V19a1.5 1.5 0 0 1-1.6 1.5A15.5 15.5 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z"/></svg><span class="dispatch-txt"><span>Call Dispatch</span><small>(860) 264-6116</small></span></a>
       </footer>
-      <p id="app-version" class="app-version">v35</p>
+      <p id="app-version" class="app-version">v36</p>
     </div>
     </div>
   </section>

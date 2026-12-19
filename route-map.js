@@ -679,6 +679,7 @@
     });
   }
 
+  var confirmDay = null;
   var histCache = null;
   function historyFor(date) {
     if (!histCache) { try { histCache = JSON.parse(localStorage.getItem('route-breaks.history')) || []; } catch (err) { histCache = []; } }
@@ -708,7 +709,7 @@
       var doneN = Number.isInteger(s.done) ? s.done : hist && Number.isInteger(hist.done) && hist.done > 0 ? hist.done : s.stops;
       var rollS = num(s.rollingSec) ? s.rollingSec : Math.max(0, s.hours * 3600 - (d.parks || []).reduce(function (a, p) { return a + (p.dwell || 0); }, 0));
       var rt = RL.rates({ rollingSec: rollS, done: doneN, packages: num(s.packages) ? s.packages : hist ? hist.packages : null, totalStops: num(s.totalStops) ? s.totalStops : hist ? hist.stops : null });
-      var facts = [s.hours.toFixed(1) + ' h', s.miles.toFixed(1) + ' mi', doneN + ' stops'];
+      var facts = [s.hours.toFixed(1) + ' h', s.miles.toFixed(1) + ' mi', doneN + (doneN === 1 ? ' stop' : ' stops')];
       info.appendChild(el('span', 'day-facts', facts.join(' · ')));
       var subs = [];
       if (s.avgDwellSec != null) subs.push(RL.formatDwell(s.avgDwellSec) + ' avg');
@@ -732,11 +733,38 @@
           tl.appendChild(row);
         });
         body.appendChild(tl);
+        /* v36: remove an accidental day, with an inline two-step confirmation */
+        var foot = el('div', 'day-del');
+        if (confirmDay === k) {
+          foot.classList.add('is-confirm');
+          foot.appendChild(el('span', 'day-del-q', 'Remove ' + shortDate(k) + '?'));
+          var cancel = el('button', 'day-del-btn', 'Cancel');
+          cancel.type = 'button'; cancel.setAttribute('data-del', 'cancel'); cancel.setAttribute('data-day', k);
+          var yes = el('button', 'day-del-btn day-del-yes', 'Delete');
+          yes.type = 'button'; yes.setAttribute('data-del', 'yes'); yes.setAttribute('data-day', k);
+          foot.appendChild(cancel); foot.appendChild(yes);
+        } else {
+          var del = el('button', 'day-del-btn day-del-start', 'Delete day');
+          del.type = 'button'; del.setAttribute('data-del', 'ask'); del.setAttribute('data-day', k);
+          foot.appendChild(del);
+        }
+        body.appendChild(foot);
         li.appendChild(body);
         window.requestAnimationFrame(function () { drawMap(host, data, { sel: null }); });
       }
       els.days.appendChild(li);
     });
+  }
+
+  /* v36: delete one past workday's route. Never touches today or any other day. */
+  function deleteDay(k) {
+    if (!k || k === dayKeyNow || !all[k]) return;
+    delete all[k];
+    delete openDays[k];
+    histCache = null;
+    save(true);
+    renderDays();
+    if (hooks.onDayDeleted) hooks.onDayDeleted(k);
   }
 
   /* ---------- actions ---------- */
@@ -800,7 +828,17 @@
         if (b && b.getAttribute('data-type') !== 'fix') select(b.getAttribute('data-type'), Number(b.getAttribute('data-id')));
       });
       els.days.addEventListener('click', function (ev) {
+        var db = ev.target.closest ? ev.target.closest('[data-del]') : null;
+        if (db) {
+          var act = db.getAttribute('data-del'), dk = db.getAttribute('data-day');
+          if (act === 'ask') confirmDay = dk;
+          else if (act === 'cancel') confirmDay = null;
+          else if (act === 'yes') { confirmDay = null; deleteDay(dk); return; }
+          renderDays();
+          return;
+        }
         var b = ev.target.closest ? ev.target.closest('.day-card') : null;
+        confirmDay = null;
         if (!b) return;
         var k = b.getAttribute('data-day');
         openDays[k] = !openDays[k];
@@ -864,6 +902,7 @@
     expected: function () { var d = today(); var p = RL.learnPace(d, Date.now()); return { pace: p.pace, expected: RL.expectedDone(d, Date.now(), p), weight: p.weight }; },
     render: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; render(); },
     refresh: function () { if (els.map && els.map.__parts) els.map.__parts.key = ''; queueRender(); },
+    deleteDay: deleteDay,
     milesFor: function (date) {
       var d = date === dayKeyNow ? day : all[date];
       if (!d) return null;

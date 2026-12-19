@@ -13,6 +13,76 @@
   var RS = globalThis.RouteStats;
 
   var migrateShift = false;
+  /* ---------- v36: preferred music / audio apps (up to 3) shown right of the hero ---------- */
+  var AUDIO_APPS = [{"id": "spotify", "name": "Spotify", "href": "spotify:", "icon": "<circle cx=\"12\" cy=\"12\" r=\"11\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M6.6 9.3c3.8-1.1 7.6-.7 10.8 1.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"/><path d=\"M7.3 12.6c3.1-.9 6.3-.5 8.9 1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\"/><path d=\"M8 15.7c2.4-.7 4.9-.4 7 .8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>"}, {"id": "applemusic", "name": "Apple Music", "href": "music:", "icon": "<path d=\"M9.5 17V6.2l9-1.8V15\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M9.5 8.6l9-1.8\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><ellipse cx=\"7.2\" cy=\"17.2\" rx=\"2.4\" ry=\"1.9\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><ellipse cx=\"16.2\" cy=\"15.2\" rx=\"2.4\" ry=\"1.9\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/>"}, {"id": "ytmusic", "name": "YouTube Music", "href": "youtubemusic:", "icon": "<circle cx=\"12\" cy=\"12\" r=\"9.5\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><circle cx=\"12\" cy=\"12\" r=\"5.6\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"/><path d=\"M10.6 9.6v4.8l4-2.4z\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.6\"/>"}, {"id": "amazonmusic", "name": "Amazon Music", "href": "amznmp3:", "icon": "<path d=\"M14.5 15.5V5l4.5 1.2\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><ellipse cx=\"12.2\" cy=\"15.8\" rx=\"2.4\" ry=\"1.9\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M4.5 18.6c4.6 2.2 10.4 2.2 15 0\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.7\"/><path d=\"M17.6 17.4l2 .9-1 1.9\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"/>"}, {"id": "podcasts", "name": "Apple Podcasts", "href": "podcasts:", "icon": "<circle cx=\"12\" cy=\"8\" r=\"2.6\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M12 10.6v3.2l-1.6 7h3.2l-1.6-7\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M7.6 5.2a6 6 0 0 0 0 6.4M16.4 5.2a6 6 0 0 1 0 6.4\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.6\"/><path d=\"M5.2 3.4a9 9 0 0 0 0 10M18.8 3.4a9 9 0 0 1 0 10\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"/>"}, {"id": "audible", "name": "Audible", "href": "audible:", "icon": "<path d=\"M4 6.5c2.8-.6 5.6.2 8 2 2.4-1.8 5.2-2.6 8-2v11c-2.8-.6-5.6.2-8 2-2.4-1.8-5.2-2.6-8-2z\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M12 8.5v11\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.6\"/><path d=\"M14.6 11.2c.8.8.8 2.4 0 3.2M16.6 9.6c1.7 1.7 1.7 4.7 0 6.4\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.4\"/>"}, {"id": "pandora", "name": "Pandora", "href": "pandora:", "icon": "<path d=\"M7.5 20.5V4h6a4.6 4.6 0 0 1 0 9.2H7.5\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.9\"/><path d=\"M17.5 16.5c1 .5 1.6 1.4 1.6 2.5M19.4 14.4c1.6.9 2.5 2.4 2.5 4.1\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.4\"/>"}, {"id": "soundcloud", "name": "SoundCloud", "href": "soundcloud:", "icon": "<path d=\"M3 16.5v-3M5.5 17.5v-6M8 17.5V9.5\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.6\"/><path d=\"M10.5 17.5V7.2A5 5 0 0 1 19.6 9a3.6 3.6 0 0 1 .4 8.5h-9.5\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/>"}, {"id": "siriusxm", "name": "SiriusXM", "href": "siriusxm:", "icon": "<path d=\"M12 21V12\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M8.8 21h6.4\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><circle cx=\"12\" cy=\"10.5\" r=\"1.5\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.6\"/><path d=\"M8.6 7.2a4.8 4.8 0 0 0 0 6.6M15.4 7.2a4.8 4.8 0 0 1 0 6.6\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.6\"/><path d=\"M6 4.6a8.4 8.4 0 0 0 0 11.8M18 4.6a8.4 8.4 0 0 1 0 11.8\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"/>"}, {"id": "iheartradio", "name": "iHeartRadio", "href": "iheartradio:", "icon": "<path d=\"M12 19.5S4 14.8 4 9.6A3.9 3.9 0 0 1 12 7.4a3.9 3.9 0 0 1 8 2.2c0 5.2-8 9.9-8 9.9z\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"/><path d=\"M2.6 4.2c-.8 1.2-.8 2.8 0 4M21.4 4.2c.8 1.2.8 2.8 0 4\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.4\"/>"}];
+  var AUDIO_MAX = 3;
+  function audioSvg(app, size) {
+    return '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" aria-hidden="true" focusable="false">' + app.icon + '</svg>';
+  }
+  function audioChosen() {
+    var list = Array.isArray(state.musicApps) ? state.musicApps : ['spotify'];
+    return AUDIO_APPS.filter(function (a) { return list.indexOf(a.id) >= 0; }).map(function (a) { return a.id; });
+  }
+  function renderAudio() {
+    var chosen = audioChosen();
+    var host = document.getElementById('audio-links');
+    if (host) {
+      var key = chosen.join(',');
+      if (host.getAttribute('data-key') !== key) {
+        host.setAttribute('data-key', key);
+        host.replaceChildren();
+        host.setAttribute('data-n', String(chosen.length));
+        host.hidden = chosen.length === 0;
+        chosen.forEach(function (id) {
+          var app = AUDIO_APPS.filter(function (a) { return a.id === id; })[0];
+          var a = document.createElement('a');
+          a.className = 'audio-btn';
+          a.href = app.href;
+          a.setAttribute('aria-label', 'Open ' + app.name);
+          a.setAttribute('data-app', app.id);
+          a.innerHTML = audioSvg(app, chosen.length >= 3 ? 24 : chosen.length === 2 ? 26 : 30);
+          host.appendChild(a);
+        });
+      }
+    }
+    var grid = document.getElementById('music-grid');
+    if (!grid) return;
+    if (!grid.childElementCount) {
+      AUDIO_APPS.forEach(function (app) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ma-opt';
+        b.setAttribute('data-app', app.id);
+        b.innerHTML = '<span class="ma-ico">' + audioSvg(app, 26) + '</span><span class="ma-name"></span><span class="ma-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+        b.querySelector('.ma-name').textContent = app.name;
+        grid.appendChild(b);
+      });
+      grid.addEventListener('click', function (ev) {
+        var b = ev.target.closest ? ev.target.closest('.ma-opt') : null;
+        if (!b) return;
+        var id = b.getAttribute('data-app');
+        var list = audioChosen();
+        var i = list.indexOf(id);
+        if (i >= 0) list.splice(i, 1);
+        else if (list.length < AUDIO_MAX) list.push(id);
+        else return;
+        state.musicApps = list;
+        persist();
+        renderAudio();
+      });
+    }
+    var full = chosen.length >= AUDIO_MAX;
+    Array.prototype.forEach.call(grid.children, function (b) {
+      var on = chosen.indexOf(b.getAttribute('data-app')) >= 0;
+      b.classList.toggle('is-on', on);
+      b.classList.toggle('is-dim', full && !on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.setAttribute('aria-disabled', full && !on ? 'true' : 'false');
+    });
+    var cnt = document.getElementById('music-count');
+    if (cnt) cnt.textContent = chosen.length + ' / ' + AUDIO_MAX;
+  }
+
   var state = load();
   if (migrateShift) persist(); /* v34: rewrite an old 11h/12h as 10h, keeping everything else */
   var shifts = loadShifts();
@@ -133,7 +203,8 @@
       wxGate: null,
       breakOff: [false, false],
       firstStop: false,
-      reAsked: null
+      reAsked: null,
+      musicApps: ['spotify']
     };
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -175,6 +246,9 @@
       if (Array.isArray(data.breakOff)) base.breakOff = [data.breakOff[0] === true, data.breakOff[1] === true];
       base.firstStop = data.firstStop === true;
       if (typeof data.reAsked === 'number' && isFinite(data.reAsked)) base.reAsked = data.reAsked;
+      /* v36: chosen music apps; anyone upgrading from v35 keeps Spotify */
+      if (data.musicApps === undefined && Object.keys(data).length) migrateShift = true;
+      if (Array.isArray(data.musicApps)) base.musicApps = data.musicApps.filter(function (x, i, arr) { return typeof x === 'string' && arr.indexOf(x) === i; }).slice(0, 3);
     } catch (err) {
       return base;
     }
@@ -206,7 +280,8 @@
         wxGate: state.wxGate,
         breakOff: state.breakOff,
         firstStop: state.firstStop,
-        reAsked: state.reAsked
+        reAsked: state.reAsked,
+        musicApps: Array.isArray(state.musicApps) ? state.musicApps.slice(0, 3) : ["spotify"],
       }));
     } catch (err) {
       /* Storage can be blocked in private mode. The plan still works for this visit. */
@@ -368,7 +443,9 @@
     }
   }
 
+
   function renderAll() {
+    renderAudio();
     renderBrk();
     renderNow();
     renderPlan();
@@ -1898,7 +1975,7 @@
     shifts.slice(-5).reverse().forEach(function (e) {
       var li = el('li', 'hist-row');
       li.appendChild(el('span', 'h-date', RS.shortDate(e.date)));
-      var nums = el('span', 'h-nums', e.stops + ' stops' + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs') + (e.miles == null ? '' : ' · ' + e.miles.toFixed(1) + ' mi'));
+      var nums = el('span', 'h-nums', e.stops + (e.stops === 1 ? ' stop' : ' stops') + (e.packages == null ? '' : ' · ' + e.packages + ' pkgs') + (e.miles == null ? '' : ' · ' + e.miles.toFixed(1) + ' mi'));
       var bt = RS.breaksText(e);
       if (bt) {
         var bs = RS.breakSummary(e);
@@ -2240,6 +2317,7 @@
     updateExtras();
     if (globalThis.RouteMap) {
       RouteMap.init({
+        onDayDeleted: function (date) { shifts = RS.remove(shifts, date); saveShifts(); renderHistory(); },
         onChange: logToday,
         onLiveBreak: function () { renderNow(); },
         onDelivery: function (delta) {

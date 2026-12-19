@@ -1811,3 +1811,49 @@ html.book-right.book-open .book { transform: none; }
 }
 .spotify-link:active { transform: scale(0.94); background: color-mix(in srgb, var(--accent) 16%, var(--card2)); }
 @media (prefers-reduced-motion: reduce) { .spotify-link { transition: none; } .spotify-link:active { transform: none; } }
+
+/* v36: Delete day inside an expanded past workday, with inline confirmation. Calm blue/neutral. */
+.day-del { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); min-height: 44px; }
+.day-del-btn { min-height: 40px; padding: 0 14px; border: 0; border-radius: 12px; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 700; -webkit-tap-highlight-color: transparent; transition: background 0.15s ease, transform 0.15s ease; }
+.day-del-btn:active { transform: scale(0.96); background: var(--card2); }
+.day-del-q { margin-right: auto; font-size: 14px; font-weight: 700; color: var(--ink, inherit); }
+.day-del.is-confirm .day-del-btn { background: var(--card2); }
+.day-del-yes { color: var(--accent); }
+
+/* v36: music app launchers right of the hero, same rounded-square family as the v35 Spotify button. */
+.audio-links { position: absolute; right: 18px; top: 30px; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.audio-links[data-n="2"] { top: 14px; gap: 8px; }
+.audio-links[data-n="3"] { top: 24px; right: 16px; display: grid; grid-template-columns: 44px 44px; gap: 6px; }
+.audio-links[data-n="3"] .audio-btn:nth-child(3) { grid-column: 2; }
+.audio-btn {
+  width: 56px; height: 56px; border-radius: 18px;
+  display: grid; place-items: center;
+  color: var(--accent); background: var(--card2);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.audio-links[data-n="2"] .audio-btn { width: 50px; height: 50px; border-radius: 16px; }
+.audio-links[data-n="3"] .audio-btn { width: 44px; height: 44px; border-radius: 14px; }
+.audio-btn:active { transform: scale(0.94); background: color-mix(in srgb, var(--accent) 16%, var(--card2)); }
+@media (prefers-reduced-motion: reduce) { .audio-btn { transition: none; } .audio-btn:active { transform: none; } }
+/* v36: Music apps picker in Settings */
+.ma-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ma-count { font-size: 13px; font-weight: 700; color: var(--faint); font-variant-numeric: tabular-nums; }
+.music-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ma-opt {
+  position: relative; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 10px 6px 6px;
+  border-radius: 16px; border: 1px solid var(--line); background: transparent; color: var(--muted);
+  font: inherit; font-size: 14px; font-weight: 700; text-align: left; -webkit-tap-highlight-color: transparent;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+.ma-ico {
+  flex: none; width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center;
+  color: var(--accent); background: var(--card2); border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+}
+.ma-name { flex: 1; min-width: 0; line-height: 1.15; }
+.ma-check { flex: none; width: 18px; height: 18px; display: grid; place-items: center; color: var(--accent); opacity: 0; }
+.ma-opt.is-on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 9%, transparent); color: inherit; }
+.ma-opt.is-on .ma-check { opacity: 1; }
+.ma-opt.is-dim { opacity: 0.42; }
+.ma-opt:active { transform: scale(0.98); }
