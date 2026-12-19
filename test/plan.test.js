@@ -467,7 +467,7 @@ assert.doesNotMatch(htmlNow + fs.readFileSync(path.join(root, 'styles.css'), 'ut
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /min-width: 640px\)/);
 assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /html\[data-side="cw"\] body/);
 assert.match(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'), /"orientation": "portrait"/);
-assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v34/);
+assert.match(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), /route-breaks-v35/);
 
 
 /* --- shift history, summary and chart (stats.js) --- */
@@ -1263,7 +1263,7 @@ var RL = require('../route-log.js');
   assert.doesNotMatch(html, />1[12]h</, 'no 11h/12h options');
   assert.match(app, /base\.shiftHours = 10;/, 'saved 11h/12h ignored');
   assert.match(app, /rts-warn/, 'RTS warning class');
-  assert.match(html, />v34</);
+  assert.match(html, />v35</);
   console.log('v34 shift tests passed');
 })();
 
